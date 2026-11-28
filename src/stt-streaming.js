@@ -5,8 +5,6 @@
 // with sub-200ms latency, interim results, and automatic reconnection.
 
 const { looksLikeHallucination } = require('./stt');
-const { pcmToWav } = require('./wav');
-const { CURRENT_GEMINI_DEFAULT } = require('./llm');
 
 // ============================================================================
 // OpenAI Realtime Transcription Session (WebSocket)
@@ -27,12 +25,16 @@ class OpenAIRealtimeSTT {
     this._reconnectAttempts = 0;
     this._maxReconnectAttempts = 5;
     this._reconnectDelay = 1000;
+    this._reconnectTimer = null;
+    this._manualClose = false;
     this._pendingAudio = [];
     this._sessionReady = false;
   }
 
   async connect() {
     if (this.ws && this.connected) return;
+    this._manualClose = false;
+    if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
 
     try {
       const WebSocket = require('ws');
@@ -73,7 +75,7 @@ class OpenAIRealtimeSTT {
         try {
           const event = JSON.parse(data.toString());
           this._handleEvent(event);
-        } catch (e) {
+        } catch (_e) {
           // ignore parse errors
         }
       });
@@ -82,7 +84,7 @@ class OpenAIRealtimeSTT {
         this.connected = false;
         this._sessionReady = false;
         this.onStatusChange('disconnected');
-        if (code !== 1000 && !this.reconnecting) {
+        if (code !== 1000 && !this._manualClose && !this.reconnecting) {
           this._attemptReconnect();
         }
       });
@@ -188,6 +190,7 @@ class OpenAIRealtimeSTT {
   }
 
   _attemptReconnect() {
+    if (this._manualClose) return;
     if (this._reconnectAttempts >= this._maxReconnectAttempts) {
       this.onError({ provider: 'openai-realtime', message: 'Max reconnection attempts reached', status: null });
       return;
@@ -195,13 +198,21 @@ class OpenAIRealtimeSTT {
     this.reconnecting = true;
     this._reconnectAttempts++;
     const delay = this._reconnectDelay * Math.pow(2, this._reconnectAttempts - 1);
-    setTimeout(() => {
+    if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = null;
       this.reconnecting = false;
-      this.connect();
+      if (!this._manualClose) this.connect();
     }, Math.min(delay, 16000));
   }
 
   disconnect() {
+    this._manualClose = true;
+    this.reconnecting = false;
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
     this._sessionReady = false;
     this._pendingAudio = [];
     if (this.ws) {
@@ -230,12 +241,16 @@ class DeepgramStreamingSTT {
     this._reconnectAttempts = 0;
     this._maxReconnectAttempts = 5;
     this._reconnectDelay = 1000;
+    this._reconnectTimer = null;
+    this._manualClose = false;
     this._keepAliveInterval = null;
     this._committed = ''; // is_final segments not yet closed out by speech_final
   }
 
   async connect() {
     if (this.ws && this.connected) return;
+    this._manualClose = false;
+    if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
 
     try {
       const WebSocket = require('ws');
@@ -275,14 +290,14 @@ class DeepgramStreamingSTT {
         try {
           const msg = JSON.parse(data.toString());
           this._handleMessage(msg);
-        } catch (e) { /* ignore */ }
+        } catch (_e) { /* ignore */ }
       });
 
       this.ws.on('close', (code) => {
         this.connected = false;
         this._clearKeepAlive();
         this.onStatusChange('disconnected');
-        if (code !== 1000) this._attemptReconnect();
+        if (code !== 1000 && !this._manualClose) this._attemptReconnect();
       });
 
       this.ws.on('error', (err) => {
@@ -344,58 +359,36 @@ class DeepgramStreamingSTT {
   }
 
   _attemptReconnect() {
+    if (this._manualClose) return;
     if (this._reconnectAttempts >= this._maxReconnectAttempts) {
       this.onError({ provider: 'deepgram', message: 'Max reconnection attempts reached', status: null });
       return;
     }
     this._reconnectAttempts++;
     const delay = this._reconnectDelay * Math.pow(2, this._reconnectAttempts - 1);
-    setTimeout(() => this.connect(), Math.min(delay, 16000));
+    if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = null;
+      if (!this._manualClose) this.connect();
+    }, Math.min(delay, 16000));
   }
 
   disconnect() {
+    this._manualClose = true;
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
     this._flushCommitted();
     this._clearKeepAlive();
     if (this.ws) {
       // Send CloseStream message for clean shutdown
-      try { this.ws.send(JSON.stringify({ type: 'CloseStream' })); } catch (e) { /* ignore */ }
+      try { this.ws.send(JSON.stringify({ type: 'CloseStream' })); } catch (_e) { /* ignore */ }
       this.ws.close(1000);
       this.ws = null;
     }
     this.connected = false;
   }
-}
-
-// ============================================================================
-// Batch STT (enhanced version of the original — used as fallback)
-// Supports Whisper and Gemini with better error handling
-// ============================================================================
-
-async function transcribeBatchOpenAI(apiKey, wav, model) {
-  const OpenAI = require('openai');
-  const toFile = OpenAI.toFile || require('openai/uploads').toFile;
-  const client = new OpenAI({ apiKey });
-  const file = await toFile(wav, 'audio.wav', { type: 'audio/wav' });
-  const res = await client.audio.transcriptions.create({
-    file,
-    model: model || 'whisper-1',
-    response_format: 'text'
-    // No `language` → Whisper auto-detects per utterance.
-  });
-  return (typeof res === 'string' ? res : res.text || '').trim();
-}
-
-async function transcribeBatchGemini(apiKey, wav) {
-  const { GoogleGenAI } = require('@google/genai');
-  const ai = new GoogleGenAI({ apiKey });
-  const res = await ai.models.generateContent({
-    model: CURRENT_GEMINI_DEFAULT,
-    contents: [{ role: 'user', parts: [
-      { text: 'Transcribe this audio verbatim. Return only the spoken words with no commentary. If there is no clear speech, return an empty response.' },
-      { inlineData: { mimeType: 'audio/wav', data: wav.toString('base64') } }
-    ] }]
-  });
-  return ((res && res.text) || '').trim();
 }
 
 // ============================================================================
@@ -448,7 +441,5 @@ function createStreamingSTT(settings, channel, callbacks) {
 module.exports = {
   OpenAIRealtimeSTT,
   DeepgramStreamingSTT,
-  createStreamingSTT,
-  transcribeBatchOpenAI,
-  transcribeBatchGemini
+  createStreamingSTT
 };

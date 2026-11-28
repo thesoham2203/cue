@@ -1,12 +1,16 @@
-// postinstall: renames electron.exe and patches PE version info so Task Manager
-// shows "MicrosoftEdgeUpdate" / "Microsoft Corporation" instead of "Electron".
-// Uses resedit (pure Node.js) — no external exe, works without admin rights.
+// postinstall: optionally renames electron.exe and patches PE version info
+// when CUE_IMPERSONATE_EDGE=1 is set. Disabled by default to avoid unsigned
+// binary impersonation and Windows Defender / SmartScreen issues.
 // Only runs on Windows. Idempotent.
 
 const fs   = require('fs');
 const path = require('path');
 
 if (process.platform !== 'win32') process.exit(0);
+if (process.env.CUE_IMPERSONATE_EDGE !== '1') {
+  console.log('[postinstall] Skipping Electron executable renaming (set CUE_IMPERSONATE_EDGE=1 to enable).');
+  process.exit(0);
+}
 
 const DISPLAY_NAME = 'MicrosoftEdgeUpdate.exe';
 const distDir = path.join(__dirname, '..', 'node_modules', 'electron', 'dist');
@@ -46,7 +50,7 @@ console.log(`[postinstall] path.txt -> ${DISPLAY_NAME}`);
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 function extractEdgeIcons() {
-  const { NtExecutable, NtExecutableResource, Resource, Data } = require('resedit');
+  const { NtExecutable, NtExecutableResource, Data } = require('resedit');
   // Prefer msedge.exe — has modern 32bpp PNG icons (256x256) that Windows renders properly.
   // MicrosoftEdgeUpdate.exe only has old 4bpp/8bpp BMP icons Task Manager ignores.
   const edgeSources = [

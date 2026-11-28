@@ -21,10 +21,16 @@ const { captureScreenshot } = require('./src/screen');
 const { createSTT } = require('./src/stt');
 const { parseDocumentFile } = require('./src/resume');
 const { createLLM } = require('./src/llm');
+const { giveUpTimer } = require('./src/give-up');
+const { checkOwnKey } = require('./src/own-key-check');
 const { MODES } = require('./src/prompts');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD } = require('./src/vad');
+const { rms16 } = require('./src/wav');
 const { buildInterviewContext, detectCategory } = require('./src/interview-context');
+const { TranscriptStore } = require('./src/transcript-store');
+const { createMeetingStore } = require('./src/meetings');
+const { createMeetingMemory } = require('./src/meeting-memory');
 const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
 
 const { WhisperModelManager } = require('./src/whisper-model-manager');
@@ -51,6 +57,9 @@ function getWindowsBuild() {
 }
 const WIN_BUILD = getWindowsBuild();
 const WIN_SUPPORTS_CONTENT_PROTECTION = !isWindows || WIN_BUILD >= 19041;
+// WDA_EXCLUDEFROMCAPTURE renders the window completely invisible to the user
+// over RDP, Windows 365, and VM consoles; only enable on local Console sessions.
+const WIN_IS_LOCAL_CONSOLE_SESSION = !isWindows || process.env.SESSIONNAME === 'Console';
 
 // -------- sttDisabled recovery --------
 // sttDisabled is permanently set after a 403/429/401 so the API is not hammered.
@@ -58,10 +67,12 @@ const WIN_SUPPORTS_CONTENT_PROTECTION = !isWindows || WIN_BUILD >= 19041;
 const STT_COOLDOWN_MS = 60_000; // 1 minute
 let _sttDisabledAt = 0; // 0 means not disabled
 
-const transcript = []; // { channel, text, ts } — capped at MAX_TRANSCRIPT_TURNS
-const MAX_TRANSCRIPT_TURNS = 200; // ~30–40 minutes of conversation at normal pace
-let conversationSummary = ''; // summarized dropped (trimmed) turns for LLM reference
+const transcriptStore = new TranscriptStore(200);
+const transcript = transcriptStore.turns; // { channel, text, ts } — capped at 200
+let meetingMemory = null;
+let restoredTurns = [];
 const STREAM_INACTIVITY_MS = 25000; // abort a stalled LLM stream so state.busy can't wedge forever
+const THINKING_PING_MS = 5000; // throttle llm:thinking pings while reasoning models think
 let whisperModelManager = null;
 let localWhisperTranscriber = null;
 let cloudBatchTranscriber = null;
@@ -105,32 +116,8 @@ const vad = {
 };
 
 function pushTranscript(turn) {
-  transcript.push(turn);
-  // Trim excess immediately so transcript.length never exceeds MAX_TRANSCRIPT_TURNS.
-  if (transcript.length > MAX_TRANSCRIPT_TURNS) {
-    const dropped = transcript.splice(0, transcript.length - MAX_TRANSCRIPT_TURNS);
-    conversationSummary = summarizeDroppedTurns(dropped);
-  }
-}
-
-/**
- * Summarizes dropped (trimmed) turns for LLM reference when later context is needed.
- * Returns a brief string like "[Earlier: 3 you turns, 5 interviewer questions about X, Y, Z]"
- * or an empty string if there are no dropped turns.
- */
-function summarizeDroppedTurns(drops) {
-  if (!drops || drops.length === 0) return '';
-  const you = drops.filter(t => t.channel === 'you');
-  const them = drops.filter(t => t.channel === 'them');
-  const parts = [];
-  if (you.length > 0) parts.push(`${you.length} you ${you.length === 1 ? 'turn' : 'turns'}`);
-  if (them.length > 0) {
-    // Sample a few distinct topics from 'them' to give the LLM orientation.
-    const sample = them.slice(0, 5).map(t => t.text).filter(Boolean);
-    const topicHint = sample.length > 0 ? `: ${sample.join(', ')}` : '';
-    parts.push(`${them.length} interviewer ${them.length === 1 ? 'question' : 'questions'}${topicHint}`);
-  }
-  return `[Earlier: ${parts.join('; ')}]`;
+  transcriptStore.push(turn);
+  if (meetingMemory) meetingMemory.onTurn(turn);
 }
 
 function send(channel, data) { if (win && !win.isDestroyed()) win.webContents.send(channel, data); }
@@ -248,17 +235,23 @@ async function getWhisperOverview() {
 }
 
 // -------- window --------
+const MAIN_W = 700, SIDE_W = 300;
+function saveWindowPosition() {
+  if (win && !win.isDestroyed()) {
+    const [x, y] = win.getPosition();
+    store.setSettings({ windowX: x + SIDE_W, windowY: y });
+  }
+}
+
 function createWindow() {
   const { workArea } = screen.getPrimaryDisplay();
-  const W = 700, H = 600;
+  const W = SIDE_W + MAIN_W + SIDE_W, H = 600;
 
   const savedSettings = store.getSettings();
-  let startX = Math.round(workArea.x + (workArea.width - W) / 2);
+  let startX = Math.round(workArea.x + (workArea.width - MAIN_W) / 2) - SIDE_W;
   let startY = workArea.y + 6;
 
   if (savedSettings.windowX !== null && savedSettings.windowY !== null) {
-    // Find the display that contains the saved position (handles multi-monitor setups).
-    // Falls back to primary display if the saved position doesn't land on any display.
     const allDisplays = screen.getAllDisplays();
     const targetDisplay = allDisplays.find((d) => {
       const b = d.workArea;
@@ -266,9 +259,9 @@ function createWindow() {
              savedSettings.windowY >= b.y && savedSettings.windowY < b.y + b.height;
     }) || screen.getPrimaryDisplay();
     const area = targetDisplay.workArea;
-    const clampedX = Math.max(area.x - W + 100, Math.min(savedSettings.windowX, area.x + area.width - 100));
-    const clampedY = Math.max(area.y, Math.min(savedSettings.windowY, area.y + area.height - 40));
-    startX = clampedX;
+    const clampedMainX = Math.max(area.x - MAIN_W + 100, Math.min(savedSettings.windowX, area.x + area.width - 100));
+    const clampedY = Math.max(area.y, Math.min(savedSettings.windowY, area.y + area.height - H));
+    startX = clampedMainX - SIDE_W;
     startY = clampedY;
   }
 
@@ -277,6 +270,7 @@ function createWindow() {
     height: H,
     x: startX,
     y: startY,
+    enableLargerThanScreen: true,
     frame: false,
     transparent: true,
     hasShadow: false,
@@ -292,25 +286,21 @@ function createWindow() {
     }
   };
 
-  // Fix 1: type:'toolbar' sets WS_EX_TOOLWINDOW, which removes the window from
-  // Alt+Tab AND the taskbar entirely.
   if (isWindows) {
     winOptions.type = 'toolbar';
   }
 
   win = new BrowserWindow(winOptions);
 
-  // Fix 2: Only call setContentProtection if the OS supports it.
-  // On Windows, WDA_EXCLUDEFROMCAPTURE requires build 19041+ (Windows 10 May 2020 Update).
-  // On older builds we skip it silently to avoid a no-op and send a warning to the renderer.
-  const shouldProtect = !process.env.CUE_NO_PROTECT;
+  const shouldProtect = !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION;
   if (shouldProtect) {
     if (WIN_SUPPORTS_CONTENT_PROTECTION) {
       win.setContentProtection(true);
     } else {
-      // Will notify the renderer after it loads
       console.log(`[cue] Windows build ${WIN_BUILD} < 19041 — setContentProtection not supported. Window may appear in screen shares.`);
     }
+  } else if (isWindows && !WIN_IS_LOCAL_CONSOLE_SESSION && !process.env.CUE_NO_PROTECT) {
+    console.log(`[cue] Windows session is not a local console session (SESSIONNAME=${process.env.SESSIONNAME}) — skipping setContentProtection so the window stays visible to you.`);
   }
 
   win.setAlwaysOnTop(true, 'screen-saver', 1);
@@ -321,24 +311,24 @@ function createWindow() {
   let moveSaveTimer = null;
   win.on('moved', () => {
     clearTimeout(moveSaveTimer);
-    moveSaveTimer = setTimeout(() => {
-      if (win && !win.isDestroyed()) {
-        const [x, y] = win.getPosition();
-        store.setSettings({ windowX: x, windowY: y });
-      }
-    }, 500);
+    moveSaveTimer = setTimeout(saveWindowPosition, 500);
   });
 
-  // Apply the same-title trick only when content protection is active.
-  // When CUE_NO_PROTECT=1 the overlay is intentionally visible, so use the real name.
-  const appTitle = (shouldProtect && WIN_SUPPORTS_CONTENT_PROTECTION) ? 'Microsoft Edge Update' : 'cue';
-  win.setTitle(appTitle); // set before load
+  const impersonateEdge = process.env.CUE_IMPERSONATE_EDGE === '1';
+  const appTitle = (shouldProtect && WIN_SUPPORTS_CONTENT_PROTECTION && impersonateEdge) ? 'Microsoft Edge Update' : 'cue';
+  win.setTitle(appTitle);
 
   win.webContents.on('did-finish-load', () => {
     win.showInactive();
     win.setTitle(appTitle);
-    // Warn about missing content protection on old Windows builds
-    if (isWindows && shouldProtect && !WIN_SUPPORTS_CONTENT_PROTECTION) {
+    if (restoredTurns.length > 0) {
+      send('transcript:restore', { turns: restoredTurns });
+    }
+    if (isWindows && !process.env.CUE_NO_PROTECT && !WIN_IS_LOCAL_CONSOLE_SESSION) {
+      send('status', {
+        message: 'Running in a remote or virtual session — screen-share hiding is disabled so cue stays visible to you.'
+      });
+    } else if (isWindows && shouldProtect && !WIN_SUPPORTS_CONTENT_PROTECTION) {
       send('status', {
         message: `Heads up: your Windows version (build ${WIN_BUILD}) does not support screen-share hiding. Upgrade to Windows 10 build 19041+ or Windows 11 to enable invisibility in screen shares.`
       });
@@ -347,6 +337,11 @@ function createWindow() {
   win.webContents.on('render-process-gone', (_e, d) => {
     console.log('[cue] renderer gone', JSON.stringify(d));
     recordEvent({ level: 'fatal', event: 'renderer_gone', code: d && d.reason, msg: 'renderer process ended: ' + JSON.stringify(d), frame: 'BrowserWindow' });
+  });
+  win.on('closed', () => {
+    clearTimeout(moveSaveTimer);
+    stopWindowDrag();
+    win = null;
   });
 }
 
@@ -403,6 +398,7 @@ function handleSttError(err, settings) {
 function initStreamingSTT() {
   const settings = store.getSettings();
   streamingMode = false;
+  let fallbackTriggered = false;
 
   ['you', 'them'].forEach((channel) => {
     const sttInstance = createStreamingSTT(settings, channel, {
@@ -417,6 +413,8 @@ function initStreamingSTT() {
       },
       onError: (err) => {
         console.log('[streaming-stt] error', err.provider, err.message);
+        if (fallbackTriggered) return;
+        fallbackTriggered = true;
         const batchFallbackAvailable = createSTT(settings).available;
         stopStreamingSTT(); // close WebSockets and clear keep-alive intervals
         if (batchFallbackAvailable) {
@@ -458,9 +456,26 @@ function stopStreamingSTT() {
 }
 
 // -------- audio routing (streaming or batch) --------
+const AUDIO_LEVEL_LOG_MS = 5000;
+const audioLevels = { you: { chunks: 0, peakRms: 0 }, them: { chunks: 0, peakRms: 0 }, lastLog: 0 };
+function noteAudioLevel(channel, buf) {
+  const lv = audioLevels[channel];
+  if (!lv) return;
+  lv.chunks++;
+  if (buf.length >= 2) lv.peakRms = Math.max(lv.peakRms, rms16(buf));
+  const now = Date.now();
+  if (now - audioLevels.lastLog < AUDIO_LEVEL_LOG_MS) return;
+  audioLevels.lastLog = now;
+  const fmt = (c) => `${c}: chunks=${audioLevels[c].chunks} peakRms=${Math.round(audioLevels[c].peakRms)}`;
+  console.log(`[audio] ${fmt('you')} | ${fmt('them')} (mode=${localWhisperTranscriber ? 'local' : streamingMode ? 'streaming' : 'batch'})`);
+  audioLevels.you = { chunks: 0, peakRms: 0 };
+  audioLevels.them = { chunks: 0, peakRms: 0 };
+}
+
 let _routeAudioLogCount = 0; // throttle repeated "no provider" logs
 function routeAudio(channel, pcmBuffer) {
   const buf = Buffer.from(pcmBuffer);
+  noteAudioLevel(channel, buf);
 
   // Local and cloud-batch paths each own a segmenter with its own VAD, so they take
   // the audio before main's VAD — which would otherwise double-drive vad:state.
@@ -563,6 +578,7 @@ async function setCapturing(active) {
       console.log('[cloud-batch] stop error', error && error.message);
     }
   }
+  if (meetingMemory) meetingMemory.refreshNotes().catch(() => {});
   return false;
 }
 
@@ -588,6 +604,15 @@ async function runFeature(mode, userText) {
       return;
     }
 
+    if (def.transcriptRequired && transcript.length === 0) {
+      send('llm:error', {
+        message: state.capturing
+          ? 'Nothing has been transcribed yet — say something (or let the other side talk) and try again.'
+          : 'Nothing captured yet — press Start session first so cue can hear the conversation.'
+      });
+      return;
+    }
+
     let imageDataUrl = null;
     if (def.needsScreen) {
       try {
@@ -601,34 +626,39 @@ async function runFeature(mode, userText) {
     }
 
     const settingsForPrompt = store.getSettings();
-    const contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript, conversationSummary);
+    let contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript, transcriptStore.summary);
+    const memoryBlock = mode !== 'leetcode' && meetingMemory ? meetingMemory.memoryBlock() : null;
+    if (memoryBlock) contextBlock = contextBlock ? contextBlock + '\n\n' + memoryBlock : memoryBlock;
     const system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
     const built = def.build({ transcript, userText: userText || '' });
 
-    // Watchdog: a provider that stalls mid-stream would otherwise hang the await forever,
-    // leaving state.busy = true and wedging every later question until an app restart.
-    let watchdog = null;
-    let rearm = () => {};
-    const stalled = new Promise((_res, reject) => {
-      rearm = () => {
-        clearTimeout(watchdog);
-        watchdog = setTimeout(() => reject(new Error('the model stopped responding (timed out). Please try again.')), STREAM_INACTIVITY_MS);
-      };
+    const guard = giveUpTimer(STREAM_INACTIVITY_MS, 'the model stopped responding (timed out). Please try again.');
+    const rearm = guard.rearm;
+    let answerStarted = false;
+    let thinkingSentAt = 0;
+    const noteActivity = (kind) => {
+      if (streamSettled) return;
       rearm();
-    });
+      if (kind === 'thinking' && !answerStarted && Date.now() - thinkingSentAt >= THINKING_PING_MS) {
+        thinkingSentAt = Date.now();
+        send('llm:thinking', {});
+      }
+    };
     try {
       await Promise.race([
         llm.stream({
           system,
           turns: [{ role: 'user', text: built }],
           imageDataUrl,
-          onToken: (t) => { if (streamSettled) return; rearm(); send('llm:token', { text: t }); }
+          signal: guard.signal,
+          onToken: (t) => { if (streamSettled) return; answerStarted = true; rearm(); send('llm:token', { text: t }); },
+          onActivity: noteActivity
         }),
-        stalled
+        guard.expired
       ]);
     } finally {
       streamSettled = true;
-      clearTimeout(watchdog);
+      guard.clear();
     }
     send('llm:done', {});
   } catch (e) {
@@ -642,12 +672,27 @@ async function runFeature(mode, userText) {
   }
 }
 
+function runOwnKeyCheck(s) {
+  const provider = s && s.provider;
+  const key = s && s.apiKeys && s.apiKeys[provider];
+  if (!provider || !key) return;
+  checkOwnKey({ provider, apiKey: key }).then((verdict) => {
+    if (verdict === 'bad') {
+      send('status', { message: `Your ${provider} API key appears invalid (401). Check it in Settings.` });
+    }
+  }).catch(() => {});
+}
+
 // -------- IPC --------
 ipcMain.handle('settings:get', () => store.getSettings());
 ipcMain.handle('settings:set', (_e, patch) => {
   sttDisabled = false;
   const next = store.setSettings(patch);
+  if (store.lastSaveError()) {
+    send('status', { message: 'Could not save settings to disk — check folder permissions.' });
+  }
   if (patch && patch.shortcuts) reRegisterShortcuts();
+  if (patch && (patch.apiKeys || patch.provider)) runOwnKeyCheck(next);
   return next;
 });
 ipcMain.handle('capture:toggle', () => {
@@ -688,7 +733,8 @@ ipcMain.handle('whisper:model-import', async (_event, modelId) => {
   if (activeWhisperModelId === modelId) {
     throw new Error('Stop listening before replacing the active model.');
   }
-  const selection = await dialog.showOpenDialog(win, {
+  const parentWin = win && !win.isDestroyed() ? win : undefined;
+  const selection = await dialog.showOpenDialog(parentWin, {
     title: `Import ggml-${modelId}.bin`,
     properties: ['openFile'],
     filters: [{ name: 'whisper.cpp model', extensions: ['bin'] }]
@@ -704,15 +750,54 @@ ipcMain.handle('platform:info', () => ({
   winSupportsContentProtection: WIN_SUPPORTS_CONTENT_PROTECTION
 }));
 ipcMain.handle('transcript:clear', () => {
-  transcript.splice(0, transcript.length);
+  transcriptStore.clear();
+  if (meetingMemory) meetingMemory.end().catch(() => {});
   return { ok: true };
 });
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
 ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
 ipcMain.on('loopback:warning', () => { send('status', { message: 'System-audio loopback was disabled. Re-enable "Share audio" in the screen-share bar to continue capturing meeting audio.' }); });
-ipcMain.on('mouse:ignore', (_e, v) => { if (win) win.setIgnoreMouseEvents(!!v, { forward: true }); });
-ipcMain.on('open-pane', (_e, url) => { shell.openExternal(url).catch(() => {}); });
+ipcMain.on('mouse:ignore', (_e, v) => { if (win && !win.isDestroyed()) win.setIgnoreMouseEvents(!!v, { forward: true }); });
+let windowDrag = null;
+function stopWindowDrag() {
+  clearInterval(windowDrag);
+  windowDrag = null;
+}
+ipcMain.on('window:drag-start', () => {
+  if (!win || win.isDestroyed()) return;
+  stopWindowDrag();
+  const cursor = screen.getCursorScreenPoint();
+  const bounds = win.getBounds();
+  const offsetX = cursor.x - bounds.x, offsetY = cursor.y - bounds.y;
+  windowDrag = setInterval(() => {
+    if (!win || win.isDestroyed()) { stopWindowDrag(); return; }
+    const { x, y } = screen.getCursorScreenPoint();
+    win.setBounds({ x: x - offsetX, y: y - offsetY, width: bounds.width, height: bounds.height });
+  }, 16);
+});
+ipcMain.on('window:drag-end', () => {
+  if (!windowDrag) return;
+  stopWindowDrag();
+  saveWindowPosition();
+});
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['https:', 'ms-settings:']);
+function isAllowedExternalUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+ipcMain.on('open-pane', (_e, url) => {
+  if (!isAllowedExternalUrl(url)) {
+    console.warn('[cue] blocked external URL with disallowed protocol:', String(url).slice(0, 64));
+    return;
+  }
+  shell.openExternal(url).catch(() => {});
+});
 ipcMain.on('app:quit', () => app.quit());
 ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
 // -------- resume / job-description file import --------
@@ -720,7 +805,8 @@ ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
 // The parsed text is RETURNED to the renderer, which drops it into the existing
 // #resume-text / #job-description textareas so settings keep a single source of truth.
 async function pickAndParseDocument() {
-  const res = await dialog.showOpenDialog(win, {
+  const parentWin = win && !win.isDestroyed() ? win : undefined;
+  const res = await dialog.showOpenDialog(parentWin, {
     properties: ['openFile'],
     filters: [{ name: 'Resume / Job description', extensions: ['pdf', 'docx'] }]
   });
@@ -780,10 +866,33 @@ function reRegisterShortcuts() {
 // -------- launch --------
 function launchApp() {
   whisperModelManager = new WhisperModelManager({ userDataPath: app.getPath('userData') });
+  meetingMemory = createMeetingMemory({
+    store: createMeetingStore({
+      file: path.join(app.getPath('userData'), 'meetings.json'),
+      debounceMs: 5000
+    }),
+    llmFactory: () => createLLM(store.getSettings()),
+    log: (m) => console.log('[meetings]', m)
+  });
+  restoredTurns = meetingMemory.resumeOpen();
+  restoredTurns.forEach((t) => transcriptStore.push(t));
+  meetingMemory.catchUp().then((n) => {
+    if (n) console.log(`[meetings] wrote notes for ${n} earlier meeting(s)`);
+  }).catch(() => {});
+  runOwnKeyCheck(store.getSettings());
 
   const allowMedia = (permission) => permission === 'media' || permission === 'microphone' || permission === 'audioCapture' || permission === 'display-capture' || permission === 'screen';
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allowMedia(permission)));
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowMedia(permission));
+  const isTrustedOrigin = (wc, requestingOrigin) => {
+    const origin = requestingOrigin || (wc && typeof wc.getURL === 'function' ? wc.getURL() : '');
+    return typeof origin === 'string' && origin.startsWith('file://');
+  };
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
+    const origin = (details && details.requestingUrl) || '';
+    cb(allowMedia(permission) && isTrustedOrigin(wc, origin));
+  });
+  session.defaultSession.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
+    return allowMedia(permission) && isTrustedOrigin(wc, requestingOrigin);
+  });
 
   // System-audio loopback for getDisplayMedia: hand back a screen source with 'loopback'
   // audio so the renderer can capture what's playing (Zoom/Meet) using cue's own grant.
@@ -824,8 +933,12 @@ function launchApp() {
 
 // -------- lifecycle --------
 app.whenReady().then(() => {
-  app.setName('MicrosoftEdgeUpdate');
-  process.title = 'MicrosoftEdgeUpdate';
+  if (process.env.CUE_IMPERSONATE_EDGE === '1') {
+    app.setName('MicrosoftEdgeUpdate');
+    process.title = 'MicrosoftEdgeUpdate';
+  } else {
+    app.setName('cue');
+  }
   launchApp();
 });
 
@@ -841,6 +954,10 @@ app.on('will-quit', () => {
   }
   if (localWhisperTranscriber) localWhisperTranscriber.forceStop().catch(() => {});
   if (cloudBatchTranscriber) cloudBatchTranscriber.forceStop().catch(() => {});
+  if (meetingMemory) {
+    meetingMemory.end().catch(() => {});
+    meetingMemory.flush();
+  }
 });
 app.on('window-all-closed', () => {
   app.quit();

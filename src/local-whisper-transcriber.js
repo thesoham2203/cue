@@ -9,6 +9,7 @@ const DEFAULT_DRAIN_TIMEOUT_MS = 15000;
 // This gives the "Google Gboard" feel of words appearing as you speak.
 const INTERIM_INTERVAL_MS = 1500;  // Send interim every 1.5s during speech
 const MIN_INTERIM_BYTES = 16000;   // ~500ms of audio minimum for interim (16kHz * 2 bytes * 0.5s)
+const MAX_INTERIM_BYTES = 16000 * 2 * 8; // Cap rolling interim window at ~8s to bound O(n^2) work
 
 class LocalWhisperTranscriber {
   /** Coordinate two audio channels through one sequential, persistent model session. */
@@ -41,6 +42,7 @@ class LocalWhisperTranscriber {
     // periodically transcribes it for partial results.
     this._interimState = new Map();
     this._interimBusy = false; // true while an interim inference is in flight
+    this._finalInFlight = false; // true while a final utterance inference is in flight
   }
 
   async start() {
@@ -82,11 +84,15 @@ class LocalWhisperTranscriber {
     const segmenter = this.segmenters.get(channel);
     if (!segmenter) throw new Error(`Unknown local Whisper channel: ${channel}`);
 
-    // Feed audio to interim accumulator while speech is ongoing
+    // Feed audio to interim accumulator while speech is ongoing, bounded to MAX_INTERIM_BYTES
     const iState = this._interimState.get(channel);
     if (iState && iState.active) {
       iState.chunks.push(Buffer.from(pcm));
       iState.totalBytes += pcm.length;
+      while (iState.totalBytes > MAX_INTERIM_BYTES && iState.chunks.length > 1) {
+        const dropped = iState.chunks.shift();
+        iState.totalBytes -= dropped.length;
+      }
     }
 
     segmenter.push(pcm);
@@ -152,8 +158,8 @@ class LocalWhisperTranscriber {
   }
 
   async _fireInterim(channel) {
-    // Skip if another interim inference is already in flight (don't queue them up)
-    if (this._interimBusy || this.discardPendingJobs || !this.acceptingAudio) return;
+    // Skip if another inference (interim or final) is already in flight or queued
+    if (this._interimBusy || this._finalInFlight || this.pendingJobs > 0 || this.discardPendingJobs || !this.acceptingAudio) return;
 
     const iState = this._interimState.get(channel);
     if (!iState || !iState.active || iState.totalBytes < MIN_INTERIM_BYTES) return;
@@ -187,9 +193,14 @@ class LocalWhisperTranscriber {
       // Check discard flag BEFORE the await to avoid race: stop() sets discard after
       // the drain timeout fires but before queueTail resolves.
       if (this.discardPendingJobs) return;
-      const text = await this.session.transcribe(pcm);
-      if (this.discardPendingJobs) return; // re-check after await
-      if (text) this.onTranscript(channel, text, startTs);
+      this._finalInFlight = true;
+      try {
+        const text = await this.session.transcribe(pcm);
+        if (this.discardPendingJobs) return; // re-check after await
+        if (text) this.onTranscript(channel, text, startTs);
+      } finally {
+        this._finalInFlight = false;
+      }
     });
 
     this.queueTail = job

@@ -117,6 +117,7 @@ const MODES = {
     userBubble: 'Follow-up questions',
     small: true,
     resumeMode: 'followup',
+    transcriptRequired: true,
     buildSystem(contextBlock, aiRules) {
       return applyRules(buildSystem(
         'You are cue. Your task: suggest 3–5 sharp, specific follow-up questions the candidate should ' +
@@ -142,6 +143,7 @@ const MODES = {
     userBubble: 'Recap',
     small: true,
     resumeMode: 'recap',
+    transcriptRequired: true,
     buildSystem(contextBlock, aiRules) {
       return applyRules(buildSystem(
         'You are cue. Produce a structured debrief of the interview so far.\n\n' +
