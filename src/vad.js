@@ -42,20 +42,21 @@ class AdaptiveVAD {
 
   // Process a chunk of Int16 PCM audio
   processChunk(pcmBuffer) {
+    const frameBytes = this.frameSize * 2;
     let offset = 0;
 
-    while (offset + this.frameSize * 2 <= pcmBuffer.length) {
-      const frame = pcmBuffer.slice(offset, offset + this.frameSize * 2);
-      const energy = this._computeRMS(frame);
+    while (offset + frameBytes <= pcmBuffer.length) {
+      const energy = this._computeRMS(pcmBuffer, offset, frameBytes);
       this._processFrame(energy);
-      offset += this.frameSize * 2;
+      offset += frameBytes;
     }
   }
 
-  _computeRMS(frame) {
+  _computeRMS(frame, offset = 0, byteLength = frame.length) {
     let sum = 0;
-    const n = frame.length / 2;
-    for (let i = 0; i < frame.length; i += 2) {
+    const n = byteLength / 2;
+    const end = offset + byteLength;
+    for (let i = offset; i < end; i += 2) {
       const s = frame.readInt16LE(i);
       sum += s * s;
     }

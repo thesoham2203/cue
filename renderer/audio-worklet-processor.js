@@ -32,7 +32,6 @@ class CueAudioProcessor extends AudioWorkletProcessor {
       pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
     }
     this.port.postMessage(pcm.buffer, [pcm.buffer]);
-    this._buffer = new Float32Array(this._bufferSize);
     this._writeIndex = 0;
   }
 }
