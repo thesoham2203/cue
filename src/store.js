@@ -1,7 +1,7 @@
 // Simple JSON-file settings store (avoids native modules so `npm install` stays clean).
-const fs = require('fs');
 const path = require('path');
 const { app, safeStorage } = require('electron');
+const { createFileStore } = require('./settings-store-core');
 const { normalizeBaseUrl } = require('./openai-compatible');
 
 const FILE = path.join(app.getPath('userData'), 'cue-data.json');
@@ -9,6 +9,14 @@ const FILE = path.join(app.getPath('userData'), 'cue-data.json');
 // Cap on the user's custom response rules. Generous but bounded: anything longer
 // should live in a real prompt file, not in a settings field.
 const MAX_AI_RULES_CHARS = 2000;
+const MIN_OPACITY = 0.2;
+const MAX_OPACITY = 1;
+
+function clampOpacity(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(MAX_OPACITY, Math.max(MIN_OPACITY, Math.round(n * 100) / 100));
+}
 
 const DEFAULTS = {
   provider: 'openai',
@@ -26,7 +34,7 @@ const DEFAULTS = {
   smart: false,
   baseUrl: '',
   minimaxRegion: 'global_en',
-  apiKeys: { openai: '', anthropic: '', gemini: '', deepgram: '', custom: '', ollama: '', groq: '', minimax: '' , azure: '' },
+  apiKeys: { openai: '', anthropic: '', gemini: '', deepgram: '', custom: '', ollama: '', groq: '', minimax: '', azure: '' },
   azureEndpoint: '',
   // Tab 2: Profile
   resumeText: '',
@@ -40,12 +48,10 @@ const DEFAULTS = {
   salaryTarget: '',      // e.g. "$150k-$180k base + equity"
   questionsToAsk: '',    // Questions to ask the interviewer
   // Tab 5: Style — custom response rules
-  // The user writes how the AI should write: e.g. "no em-dashes", "use bullet
-  // points", "casual tone". Applied to every LLM mode EXCEPT LeetCode (kept
-  // strict for coding problems).
   aiRules: '',
+  // Overlay opacity (1 = fully opaque). Clamped so the window never vanishes.
+  opacity: 1,
   // Global keyboard shortcut overrides, keyed by action id (see src/shortcuts.js).
-  // Empty by default — every action falls back to its built-in accelerator.
   shortcuts: {},
   // Window position
   windowX: null,
@@ -53,9 +59,6 @@ const DEFAULTS = {
   models: {
     openai: { fast: 'gpt-4o-mini', smart: 'gpt-4o' },
     anthropic: { fast: 'claude-3-5-haiku-latest', smart: 'claude-3-5-sonnet-latest' },
-    // Kept in sync with CURRENT_GEMINI_DEFAULT in src/llm.js — gemini-2.0-flash
-    // (the previous default here) was retired by Google on 2026-03-03 and 404s
-    // on every request. gemini-2.5-flash is current and free-tier available.
     gemini: { fast: 'gemini-2.5-flash', smart: 'gemini-2.5-flash' },
     custom: { fast: '', smart: '' },
     ollama: { fast: 'llama3.2', smart: 'llama3.3' },
@@ -82,7 +85,9 @@ function deepMerge(base, over) {
 }
 
 function createStore({ filePath = FILE, safeStorageImpl = safeStorage } = {}) {
+  const fileStore = createFileStore(filePath, path.basename(filePath));
   let data = null;
+  let lastError = null;
 
   function canEncrypt() {
     try {
@@ -112,31 +117,29 @@ function createStore({ filePath = FILE, safeStorageImpl = safeStorage } = {}) {
 
   function save() {
     try {
-      // Atomic write: write to a temp file first, then rename over the real file.
-      const dir = path.dirname(filePath);
-      fs.mkdirSync(dir, { recursive: true });
-      const tmp = filePath + '.tmp';
-      const diskPayload = serializeForDisk(data);
-      fs.writeFileSync(tmp, JSON.stringify(diskPayload, null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, filePath);
+      fileStore.persist(serializeForDisk(data));
+      lastError = null;
+      return true;
     } catch (e) {
+      lastError = e;
       console.error('[store] save failed:', e && e.message ? e.message : String(e));
+      return false;
     }
   }
 
   function load() {
     if (data) return data;
-    let raw = {};
-    try {
-      raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    } catch {
+    const loaded = fileStore.load();
+    if (!loaded) {
       data = deepMerge(DEFAULTS, {});
       return data;
     }
 
+    const raw = loaded.data || {};
     const encrypted = raw && typeof raw.encryptedApiKeys === 'object' ? raw.encryptedApiKeys : null;
     const rawPlainKeys = raw && typeof raw.apiKeys === 'object' ? raw.apiKeys : {};
     const merged = deepMerge(DEFAULTS, raw);
+    merged.opacity = clampOpacity(merged.opacity);
     delete merged.encryptedApiKeys;
 
     let migratedPlaintext = false;
@@ -159,7 +162,7 @@ function createStore({ filePath = FILE, safeStorageImpl = safeStorage } = {}) {
     }
 
     data = merged;
-    if (migratedPlaintext) {
+    if (migratedPlaintext || loaded.recoveredFromBackup) {
       save();
     }
     return data;
@@ -167,17 +170,19 @@ function createStore({ filePath = FILE, safeStorageImpl = safeStorage } = {}) {
 
   return {
     MAX_AI_RULES_CHARS,
+    MIN_OPACITY,
+    MAX_OPACITY,
+    clampOpacity,
+    lastSaveError() { return lastError; },
     getSettings() { return load(); },
     setSettings(patch) {
       load();
       const nextSettings = deepMerge(data, patch || {});
-      // `shortcuts` is an override map where an absent key means "use the default".
-      // deepMerge never deletes keys, so a deep merge would make cleared rebinds
-      // (and "Reset to defaults") sticky. Replace it wholesale instead.
       if (patch && Object.prototype.hasOwnProperty.call(patch, 'shortcuts')) {
         nextSettings.shortcuts = { ...(patch.shortcuts || {}) };
       }
       nextSettings.baseUrl = normalizeBaseUrl(nextSettings.baseUrl);
+      nextSettings.opacity = clampOpacity(nextSettings.opacity);
       data = nextSettings;
       save();
       return data;

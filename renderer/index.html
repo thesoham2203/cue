@@ -9,23 +9,39 @@
 <body>
   <div id="app">
     <!-- Dedicated drag handle / top bar -->
-    <div id="toolbar" class="drag-handle">
+    <div id="toolbar">
       <div class="drag-pill" title="Drag to move window">
         <span class="drag-dots" aria-hidden="true"></span>
         <span class="drag-label">Drag</span>
       </div>
-      <button class="tb-logo" id="logo-btn" title="cue"></button>
+      <button class="tb-logo" id="logo-btn" title="How to use cue" aria-label="How to use cue"></button>
+      <button class="tb-settings" id="tb-settings-btn" title="Settings" aria-label="Settings"></button>
       <div class="tb-divider"></div>
-      <button class="tb-hide" id="hide-btn"><span class="chev"></span><span>Hide</span></button>
+      <button class="tb-hide" id="hide-btn" title="Hide" aria-label="Hide"><span class="chev"></span><span class="tb-hide-label">Hide</span></button>
       <div class="tb-divider"></div>
-      <button class="tb-stop" id="stop-btn" title="Start / stop listening"></button>
+      <button class="tb-stop" id="stop-btn" title="Start session" aria-label="Start session">
+        <span class="ic"></span><span class="tb-stop-label">Start session</span>
+      </button>
       <div class="tb-divider"></div>
       <div class="tb-mic-select-container" id="tb-mic-select-container">
         <button class="tb-mic" id="tb-mic-btn" title="Select mic input"></button>
         <select class="tb-mic-select" id="tb-mic-select" title="Select microphone"></select>
       </div>
       <div class="tb-divider"></div>
-      <button class="tb-quit" id="quit-btn" title="Quit cue (Ctrl+Shift+X)"></button>
+      <div class="tb-opacity-wrap">
+        <button class="tb-opacity" id="opacity-btn" title="Opacity" aria-label="Opacity" aria-expanded="false">
+          <span class="ic"></span>
+        </button>
+        <div id="opacity-popover" class="opacity-popover hidden">
+          <div class="opacity-label">Opacity</div>
+          <div class="opacity-row">
+            <input type="range" id="tb-opacity-slider" min="20" max="100" step="1" value="100" />
+            <span id="tb-opacity-value">100%</span>
+          </div>
+        </div>
+      </div>
+      <div class="tb-divider"></div>
+      <button class="tb-quit" id="quit-btn" title="Quit cue (Ctrl+Shift+X)" aria-label="Quit cue"></button>
     </div>
 
     <!-- Main assistant panel -->
@@ -83,19 +99,19 @@
 
         </div><!-- /panel-columns -->
       </div>
-    </div>
 
-    <!-- Transcript history sidebar — floats OUTSIDE main panel, toggled by history button -->
-    <div id="transcript-sidebar" class="transcript-sidebar hidden">
-      <div class="ts-header">
-        <span class="ts-title">Conversation History</span>
-        <button class="ts-close-btn" id="close-sidebar-btn" title="Close history">✕</button>
-      </div>
-      <div id="ts-list" class="ts-list">
-        <div class="ts-placeholder">Conversation history will appear here when listening.</div>
-      </div>
-      <div class="ts-footer">
-        <button class="ts-clear-btn" id="clear-transcript-btn" title="Clear all history">Clear History</button>
+      <!-- Transcript history sidebar — slides out from behind the panel's right/left edge -->
+      <div id="transcript-sidebar" class="transcript-sidebar">
+        <div class="ts-header">
+          <span class="ts-title">Conversation History</span>
+          <button class="ts-close-btn" id="close-sidebar-btn" title="Close history">✕</button>
+        </div>
+        <div id="ts-list" class="ts-list">
+          <div class="ts-placeholder">Conversation history will appear here when listening.</div>
+        </div>
+        <div class="ts-footer">
+          <button class="ts-clear-btn" id="clear-transcript-btn" title="Clear all history">Clear History</button>
+        </div>
       </div>
     </div>
   </div>
@@ -117,6 +133,7 @@
         <button class="s-tab" data-tab="style">✨ Style</button>
         <button class="s-tab" data-tab="qa">💬 Q&amp;A</button>
         <button class="s-tab" data-tab="shortcuts">⌨️ Shortcuts</button>
+        <button class="s-tab" data-tab="appearance">🎨 Appearance</button>
       </div>
 
       <!-- Tab: Keys -->
@@ -302,6 +319,14 @@
         <div class="s-status" id="shortcut-status"></div>
       </div>
 
+      <!-- Tab: Appearance -->
+      <div class="s-body s-tab-pane hidden" data-pane="appearance">
+        <label class="s-label" for="s-opacity-slider">Opacity <span class="s-hint">how see-through the overlay is</span></label>
+        <div class="s-opacity-row">
+          <input type="range" id="s-opacity-slider" min="20" max="100" step="1" value="100" />
+          <span id="s-opacity-value">100%</span>
+        </div>
+      </div>
 
     </div>
   </div>

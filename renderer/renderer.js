@@ -7,8 +7,9 @@
 
   // ---- paint icons -------------------------------------------------------
   $('#logo-btn').innerHTML = icon('logo', { size: 18 });
+  $('#tb-settings-btn').innerHTML = icon('settings', { size: 16 });
   $('.tb-hide .chev').innerHTML = icon('chevron-down', { size: 14 });
-  $('#stop-btn').innerHTML = icon('stop-square', { size: 15 });
+  $('#opacity-btn .ic').innerHTML = icon('eclipse', { size: 14 });
   const tbMicBtn = $('#tb-mic-btn');
   if (tbMicBtn) tbMicBtn.innerHTML = icon('mic', { size: 14 });
   $('#quit-btn').innerHTML = icon('x', { size: 14 });
@@ -21,6 +22,21 @@
   $('#send-btn').innerHTML = icon('play', { size: 15 });
   const clearIC = document.querySelector('#clear-transcript-btn .ic');
   if (clearIC) clearIC.innerHTML = icon('trash-2', { size: 15 });
+
+  function setSessionButton(active) {
+    const btn = $('#stop-btn');
+    const ic = btn.querySelector('.ic');
+    const label = btn.querySelector('.tb-stop-label');
+    btn.classList.toggle('active', active);
+    if (ic) ic.innerHTML = active
+      ? icon('square', { size: 14 })
+      : icon('play', { size: 14, filled: false });
+    const title = active ? 'End session' : 'Start session';
+    if (label) label.textContent = title;
+    btn.title = title;
+    btn.setAttribute('aria-label', title);
+  }
+  setSessionButton(false);
 
   // ---- state -------------------------------------------------------------
   let settings = null;
@@ -57,40 +73,96 @@
     messages.appendChild(aiEl);
   }
 
+  let thinkingEl = null;
+
+  function clearThinking() {
+    if (thinkingEl) {
+      thinkingEl.remove();
+      thinkingEl = null;
+    }
+  }
+
+  function showThinking() {
+    if (!aiEl) startAi(false);
+    if (aiEl.dataset.raw) return;
+    if (!thinkingEl || thinkingEl.parentNode !== aiEl) {
+      thinkingEl = document.createElement('span');
+      thinkingEl.className = 'ai-thinking';
+      thinkingEl.textContent = 'Thinking…';
+      if (caretEl && caretEl.parentNode === aiEl) aiEl.insertBefore(thinkingEl, caretEl);
+      else aiEl.appendChild(thinkingEl);
+    }
+    scrollAnswerToEnd();
+  }
+
   function appendToken(t) {
     if (!aiEl) startAi(false);
+    clearThinking();
     aiEl.dataset.raw += t;
     const span = document.createElement('span');
     span.className = 'w';
     span.textContent = t;
-    // Guard: caretEl must be a child of aiEl
     if (caretEl && caretEl.parentNode === aiEl) {
       aiEl.insertBefore(span, caretEl);
     } else {
       aiEl.appendChild(span);
     }
-    // Auto-scroll so streaming content stays visible — without this,
-    // content beyond the first screenful appears cut off to the user.
-    messages.scrollTop = messages.scrollHeight;
+    scrollAnswerToEnd();
   }
 
   function finalizeAi() {
+    clearThinking();
     if (!aiEl) return;
     const raw = aiEl.dataset.raw || '';
     aiEl.innerHTML = renderMarkdown(raw);
     aiEl = null; caretEl = null;
-    // Scroll to bottom after markdown is rendered (heights may change).
-    messages.scrollTop = messages.scrollHeight;
+    if (followAnswer) scrollMessagesToEnd();
   }
 
+  // Smart scroll-following: keep the streaming answer in view unless the user
+  // scrolls up to read earlier lines.
+  let followAnswer = false;
+  let followFrame = 0;
+  let ownScrollTop = -1;
+  const FOLLOW_SLACK_PX = 40;
+  function atAnswerEnd() {
+    return messages.scrollHeight - messages.scrollTop - messages.clientHeight <= FOLLOW_SLACK_PX;
+  }
+  function scrollMessagesToEnd() {
+    const end = Math.max(0, messages.scrollHeight - messages.clientHeight);
+    ownScrollTop = end;
+    messages.scrollTop = end;
+    ownScrollTop = messages.scrollTop;
+  }
+  function scrollAnswerToEnd() {
+    if (!followAnswer || followFrame) return;
+    followFrame = requestAnimationFrame(() => {
+      followFrame = 0;
+      if (followAnswer) scrollMessagesToEnd();
+    });
+  }
+  messages.addEventListener('scroll', () => {
+    if (Math.abs(messages.scrollTop - ownScrollTop) <= 2) return;
+    ownScrollTop = -1;
+    followAnswer = atAnswerEnd();
+  }, { passive: true });
+  window.addEventListener('scroll', () => {
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+  }, { passive: true });
+
   let busyFailsafe = null;
+  function armBusyFailsafe() {
+    clearTimeout(busyFailsafe);
+    busyFailsafe = setTimeout(() => { busy = false; $('#send-btn').classList.toggle('busy', false); }, 40000);
+  }
+  function onAnswerActivity() {
+    if (busy) armBusyFailsafe();
+  }
   function setBusy(v) {
     busy = v;
     $('#send-btn').classList.toggle('busy', v);
     clearTimeout(busyFailsafe);
-    // Failsafe: main has a 25s stream watchdog that always sends llm:done/llm:error, but if a
-    // terminal event is ever lost the whole UI stays frozen — self-clear after a generous window.
-    if (v) busyFailsafe = setTimeout(() => { busy = false; $('#send-btn').classList.toggle('busy', false); }, 40000);
+    if (v) armBusyFailsafe();
   }
 
   // ---- transcript helpers ------------------------------------------------
@@ -121,7 +193,7 @@
     if (!el) {
       el = document.createElement('div');
       el.id = 'toast';
-      document.getElementById('app').appendChild(el);
+      (document.getElementById('panel-wrap') || document.getElementById('app')).appendChild(el);
     }
     // Clear any pending timers to prevent overlap
     clearTimeout(toastTimer);
@@ -492,13 +564,80 @@
   });
 
   // Hide / collapse
+  let reopenSidebarOnExpand = false;
   function toggleHide() {
-    const collapsed = $('#panel').classList.toggle('collapsed');
-    $('#hide-btn').classList.toggle('collapsed', collapsed);
-    $('#live-dot').style.display = collapsed ? 'none' : '';
+    const collapsed = $('#panel-wrap').classList.toggle('collapsed');
+    const btn = $('#hide-btn');
+    btn.classList.toggle('collapsed', collapsed);
+    const label = btn.querySelector('.tb-hide-label');
+    const text = collapsed ? 'Show' : 'Hide';
+    if (label) label.textContent = text;
+    btn.title = text;
+    btn.setAttribute('aria-label', text);
+    if (collapsed) {
+      reopenSidebarOnExpand = sidebarOpen;
+      if (sidebarOpen) hideSidebar();
+    } else if (reopenSidebarOnExpand) {
+      showSidebar();
+    }
   }
   $('#hide-btn').addEventListener('click', toggleHide);
   cue.on('hide:toggle', toggleHide);
+
+  // Opacity control
+  const OPACITY_MIN = 0.2;
+  function clampOpacity(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return 1;
+    return Math.min(1, Math.max(OPACITY_MIN, Math.round(n * 100) / 100));
+  }
+  function opacityToPercent(value) { return Math.round(clampOpacity(value) * 100); }
+  function persistOpacitySoon() {
+    clearTimeout(persistOpacitySoon.timer);
+    persistOpacitySoon.timer = setTimeout(() => {
+      if (!settings) return;
+      cue.settingsSet({ opacity: settings.opacity }).then((next) => { if (next) settings = next; }).catch(() => {});
+    }, 400);
+  }
+  function applyOpacity(value, persist) {
+    const opacity = clampOpacity(value);
+    const percent = opacityToPercent(opacity);
+    if (settings) settings.opacity = opacity;
+    document.documentElement.style.setProperty('--cue-opacity', String(opacity));
+    const tb = $('#tb-opacity-slider');
+    const tbVal = $('#tb-opacity-value');
+    const s = $('#s-opacity-slider');
+    const sVal = $('#s-opacity-value');
+    if (tb) tb.value = String(percent);
+    if (tbVal) tbVal.textContent = percent + '%';
+    if (s) s.value = String(percent);
+    if (sVal) sVal.textContent = percent + '%';
+    if (persist) persistOpacitySoon();
+  }
+  function toggleOpacityPopover(force) {
+    const pop = $('#opacity-popover');
+    const btn = $('#opacity-btn');
+    if (!pop || !btn) return;
+    const open = force != null ? force : pop.classList.contains('hidden');
+    pop.classList.toggle('hidden', !open);
+    btn.classList.toggle('on', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    document.getElementById('app').classList.toggle('opacity-open', open);
+  }
+  $('#opacity-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleOpacityPopover();
+  });
+  document.addEventListener('click', (e) => {
+    const wrap = document.querySelector('.tb-opacity-wrap');
+    if (wrap && !wrap.contains(e.target)) toggleOpacityPopover(false);
+  });
+  ['tb-opacity-slider', 's-opacity-slider'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', () => applyOpacity(Number(el.value) / 100, true));
+    el.addEventListener('change', () => applyOpacity(Number(el.value) / 100, true));
+  });
 
   // Close / quit. The window is frameless, so this ✕ is the only pointer path to
   // quit cue (the Ctrl+Shift+X global shortcut is the other). Without this the
@@ -528,10 +667,8 @@
       saveToQuestionHistory(input.value);
 
       await cue.clearTranscript();
-      clearMessages();
       // Also clear the floating interim bar
       if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
-      // FIX #1: Use ts-list instead of non-existent transcript-list
       const list = document.getElementById('ts-list');
       if (list) list.innerHTML = '<div class="ts-placeholder">Conversation history will appear here when listening.</div>';
       clearTranscriptSidebar(); // clear the history sidebar too
@@ -791,23 +928,39 @@
   const tsRowTimer = { you: null, them: null };
   const TS_SENTENCE_GAP_MS = 10000; // 10s silence = new row
 
+  const SIDEBAR_GAP = 12;
+
+  function placeSidebar(sidebar) {
+    const panel = $('#panel').getBoundingClientRect();
+    const needed = sidebar.offsetWidth + SIDEBAR_GAP;
+    const areaLeft = screen.availLeft;
+    const areaRight = screen.availLeft + screen.availWidth;
+    const fitsRight = window.screenX + panel.right + needed <= areaRight;
+    const fitsLeft = window.screenX + panel.left - needed >= areaLeft;
+    const onLeft = !fitsRight && fitsLeft;
+    if (sidebar.classList.contains('left') === onLeft) return;
+    sidebar.classList.add('ts-instant');
+    sidebar.classList.toggle('left', onLeft);
+    void sidebar.offsetWidth;
+    sidebar.classList.remove('ts-instant');
+  }
+
   function showSidebar() {
     const sidebar = document.getElementById('transcript-sidebar');
     const historyBtn = document.getElementById('history-btn');
-    if (sidebar) sidebar.classList.remove('hidden');
+    if (sidebar) {
+      placeSidebar(sidebar);
+      sidebar.classList.add('open');
+    }
     if (historyBtn) historyBtn.classList.add('active');
-    const panelWrap = document.getElementById('panel-wrap');
-    if (panelWrap) panelWrap.classList.add('sidebar-open');
     sidebarOpen = true;
   }
 
   function hideSidebar() {
     const sidebar = document.getElementById('transcript-sidebar');
     const historyBtn = document.getElementById('history-btn');
-    if (sidebar) sidebar.classList.add('hidden');
+    if (sidebar) sidebar.classList.remove('open');
     if (historyBtn) historyBtn.classList.remove('active');
-    const panelWrap = document.getElementById('panel-wrap');
-    if (panelWrap) panelWrap.classList.remove('sidebar-open');
     sidebarOpen = false;
   }
 
@@ -921,8 +1074,7 @@
   // ---- events from main --------------------------------------------------
   cue.on('capture:state', ({ active, streaming, mode }) => {
     setLiveDotState(active ? 'idle' : 'off');
-    $('#stop-btn').classList.toggle('active', active);
-    // FIX #4: Add .listening class to composer when capture is active
+    setSessionButton(active);
     composer.classList.toggle('listening', active);
     // Update history button to show active state when listening
     const historyBtn = document.getElementById('history-btn');
@@ -1034,8 +1186,8 @@
         label.textContent = localLabels[status] || status;
         label.className = 'stt-status stt-' + sttState;
       }
-      if (status === 'loading') $('#stop-btn').classList.add('active');
-      if (status === 'off' || status === 'error') $('#stop-btn').classList.remove('active');
+      if (status === 'loading') setSessionButton(true);
+      if (status === 'off' || status === 'error') setSessionButton(false);
       if (status === 'loading' || status === 'transcribing' || status === 'stopping') setLiveDotState('transcribing');
       if (status === 'ready') setLiveDotState('idle');
       if (status === 'off') setLiveDotState('off');
@@ -1083,17 +1235,31 @@
     aiEl.appendChild(caretEl);
     group.appendChild(aiEl);
     messages.appendChild(group);
-    // Use requestAnimationFrame so the DOM is fully updated before scrolling
+    followAnswer = true;
     requestAnimationFrame(() => {
-      if (sep && sep.isConnected) sep.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (followAnswer) scrollMessagesToEnd();
     });
     setBusy(true);
   });
-  cue.on('llm:token', ({ text }) => appendToken(text));
+  cue.on('llm:thinking', () => {
+    onAnswerActivity();
+    showThinking();
+  });
+  cue.on('llm:token', ({ text }) => {
+    onAnswerActivity();
+    appendToken(text);
+  });
   cue.on('llm:done', () => { finalizeAi(); setBusy(false); });
   cue.on('llm:error', ({ message }) => {
     if (!aiEl) startAi(true);
     aiEl.dataset.raw = message; finalizeAi(); setBusy(false);
+  });
+  cue.on('transcript:restore', ({ turns }) => {
+    if (!Array.isArray(turns) || !turns.length) return;
+    clearTranscriptSidebar();
+    for (const t of turns) {
+      if (t && t.text) appendTranscriptHistoryTurn(t.channel || 'them', t.text, false);
+    }
   });
   cue.on('transcript', ({ channel, text }) => {
     if (!text || text.trim().length < 2 || /^[?!.,;:\-…]+$/.test(text.trim())) return;
@@ -1185,13 +1351,17 @@
     const fast = m.fast || 'fast model';
     const smart = m.smart || 'smart model';
     const btn = document.getElementById('smart-toggle');
-    if (btn) btn.title = 'Fast: ' + fast + ' · Smart: ' + smart + ' (higher quality, ~2× slower)';
+    if (!btn) return;
+    const sameModel = !!(m.fast && m.smart && m.fast.trim() === m.smart.trim());
+    btn.classList.toggle('hidden', sameModel);
+    btn.title = 'Fast: ' + fast + ' · Smart: ' + smart + ' (higher quality, ~2× slower)';
   }
 
   // ---- prep status & smart tooltip helpers -------------------------------
 
   // ---- settings ----------------------------------------------------------
   const scrim = $('#settings-scrim');
+  let closingSettings = false;
   function openSettings() {
     fillSettings();
     scrim.classList.remove('hidden');
@@ -1199,10 +1369,17 @@
     void refreshAudioDevices();
   }
   async function closeSettings() {
-    stopAudioTest();
-    if (await saveSettings()) scrim.classList.add('hidden');
+    if (closingSettings) return;
+    closingSettings = true;
+    try {
+      stopAudioTest();
+      if (await saveSettings()) scrim.classList.add('hidden');
+    } finally {
+      closingSettings = false;
+    }
   }
   $('#more-btn').addEventListener('click', openSettings);
+  $('#tb-settings-btn').addEventListener('click', openSettings);
   $('#s-close').addEventListener('click', () => { void closeSettings(); });
   scrim.addEventListener('click', (e) => { if (e.target === scrim) void closeSettings(); });
 
@@ -1407,6 +1584,8 @@
     $('#questions-to-ask').value = settings.questionsToAsk || '';
     // Shortcuts tab
     fillShortcuts();
+    // Appearance tab
+    applyOpacity(settings.opacity, false);
   }
 
   // Whoever cue has been told it may answer questions for. Empty is the normal
@@ -1759,13 +1938,33 @@
 
   // ---- click-through: only the UI blocks the mouse; empty gaps pass to your screen ----
   let ignoring = null;
+  let draggingWindow = false;
   function setIgnore(v) { if (v !== ignoring) { ignoring = v; cue.setIgnoreMouse(v); } }
   document.addEventListener('mousemove', (e) => {
+    if (draggingWindow) return;
     const el = document.elementFromPoint(e.clientX, e.clientY);
     const overUI = !!(el && el.closest && el.closest('#toolbar, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim'));
     setIgnore(!overUI);
   });
   setIgnore(true); // start fully click-through; hovering the panel re-enables it
+
+  // ---- window drag: press anywhere on the toolbar that isn't a control ----
+  const toolbar = $('#toolbar');
+  toolbar.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button, input, select, .tb-opacity-wrap, .tb-mic-select-container')) return;
+    e.preventDefault();
+    toolbar.setPointerCapture(e.pointerId);
+    draggingWindow = true;
+    setIgnore(false);
+    toolbar.classList.add('dragging');
+    cue.windowDragStart();
+  });
+  toolbar.addEventListener('lostpointercapture', () => {
+    if (!draggingWindow) return;
+    draggingWindow = false;
+    toolbar.classList.remove('dragging');
+    cue.windowDragEnd();
+  });
 
   // ---- assistant access request ------------------------------------------
   // Shown here rather than as a native dialog because cue is a frameless,
@@ -1836,7 +2035,7 @@
     {
       icon: '🫥',
       title: 'Stay hidden in Zoom',
-      body: 'cue is hidden from most screen shares automatically (Google Meet, Teams, QuickTime — nothing to do). <strong>Zoom needs one setting:</strong><br><br>Zoom → <span class="hl">Settings</span> → <span class="hl">Share Screen</span> → <span class="hl">Advanced</span> → <strong>Screen capture mode</strong> → choose <strong>“Advanced capture with window filtering.”</strong><br><br>Avoid “<strong>without</strong> window filtering” — that mode reveals cue.'
+      body: 'cue is hidden from most screen shares automatically (Google Meet, Teams — nothing to do). <strong>Zoom needs one setting:</strong><br><br>Zoom → <span class="hl">Settings</span> → <span class="hl">Share Screen</span> → <span class="hl">Advanced</span> → <strong>Screen capture mode</strong> → choose <strong>“Advanced capture with window filtering.”</strong><br><br>Avoid “<strong>without</strong> window filtering” — that mode reveals cue.'
     },
     {
       icon: '✨',
@@ -1900,6 +2099,7 @@
     }
 
     smartBtn.classList.toggle('on', !!settings.smart);
+    applyOpacity(settings.opacity, false);
     showExample();
     syncPlaceholder();
     updateHistoryBadge(); // FIX #3: Initialize badge on boot
@@ -1913,7 +2113,7 @@
 
     const st = await cue.captureState();
     $('#live-dot').classList.toggle('off', !st.active);
-    $('#stop-btn').classList.toggle('active', st.active);
+    setSessionButton(st.active);
     if (!settings.onboarded) showOnboard();
   })();
 })();

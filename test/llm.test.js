@@ -26,7 +26,7 @@ Module._load = function loadWithOpenAIStub(request, parent, isMain) {
   return originalModuleLoad.call(this, request, parent, isMain);
 };
 
-const { createLLM, formatProviderErrorMessage, isQuotaError, CURRENT_GEMINI_DEFAULT } = require('../src/llm');
+const { createLLM, formatProviderErrorMessage, isQuotaError, isRateLimitError, CURRENT_GEMINI_DEFAULT } = require('../src/llm');
 
 test.after(() => {
   Module._load = originalModuleLoad;
@@ -231,8 +231,9 @@ test('formatProviderErrorMessage: an unrecognized error passes its raw message t
   assert.equal(formatProviderErrorMessage(error, 'anthropic'), 'socket hang up');
 });
 
-test('isQuotaError: agrees with formatProviderErrorMessage on what counts as quota', () => {
-  assert.equal(isQuotaError(geminiApiError({ status: 429, body: {} })), true);
+test('isQuotaError and isRateLimitError: separate quota exhaustion from bare 429 rate limits', () => {
+  assert.equal(isRateLimitError(geminiApiError({ status: 429, body: {} })), true);
+  assert.equal(isQuotaError(geminiApiError({ status: 429, body: { error: { status: 'RESOURCE_EXHAUSTED' } } })), true);
   assert.equal(isQuotaError(geminiApiError({ status: 404, body: {} })), false);
   assert.equal(isQuotaError(new Error('insufficient_quota')), true);
 });
