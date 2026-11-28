@@ -1,7 +1,7 @@
 // Simple JSON-file settings store (avoids native modules so `npm install` stays clean).
 const fs = require('fs');
 const path = require('path');
-const { app } = require('electron');
+const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./openai-compatible');
 
 const FILE = path.join(app.getPath('userData'), 'cue-data.json');
@@ -65,8 +65,6 @@ const DEFAULTS = {
   }
 };
 
-let data = null;
-
 function deepMerge(base, over) {
   const out = Array.isArray(base) ? base.slice() : { ...base };
   for (const k of Object.keys(over || {})) {
@@ -83,40 +81,113 @@ function deepMerge(base, over) {
   return out;
 }
 
-function load() {
-  if (data) return data;
-  try { data = deepMerge(DEFAULTS, JSON.parse(fs.readFileSync(FILE, 'utf8'))); }
-  catch { data = deepMerge(DEFAULTS, {}); }
-  return data;
-}
-function save() {
-  try {
-    // Atomic write: write to a temp file first, then rename over the real file.
-    // On POSIX rename is atomic; on Windows it is atomic so long as the target
-    // exists (which it does — we opened it with readFileSync above).
-    const tmp = FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, FILE);
-  } catch (e) {
-    console.error('[store] save failed:', e && e.message ? e.message : String(e));
-  }
-}
+function createStore({ filePath = FILE, safeStorageImpl = safeStorage } = {}) {
+  let data = null;
 
-module.exports = {
-  MAX_AI_RULES_CHARS,
-  getSettings() { return load(); },
-  setSettings(patch) {
-    load();
-    const nextSettings = deepMerge(data, patch || {});
-    // `shortcuts` is an override map where an absent key means "use the default".
-    // deepMerge never deletes keys, so a deep merge would make cleared rebinds
-    // (and "Reset to defaults") sticky. Replace it wholesale instead.
-    if (patch && Object.prototype.hasOwnProperty.call(patch, 'shortcuts')) {
-      nextSettings.shortcuts = { ...(patch.shortcuts || {}) };
+  function canEncrypt() {
+    try {
+      return !!(safeStorageImpl && typeof safeStorageImpl.isEncryptionAvailable === 'function' && safeStorageImpl.isEncryptionAvailable());
+    } catch {
+      return false;
     }
-    nextSettings.baseUrl = normalizeBaseUrl(nextSettings.baseUrl);
-    data = nextSettings;
-    save();
+  }
+
+  function serializeForDisk(settings) {
+    const out = { ...settings };
+    delete out.encryptedApiKeys;
+    if (canEncrypt()) {
+      const encrypted = {};
+      const keys = settings.apiKeys || {};
+      for (const [k, val] of Object.entries(keys)) {
+        if (typeof val === 'string' && val.length > 0) {
+          encrypted[k] = safeStorageImpl.encryptString(val).toString('base64');
+        }
+      }
+      out.encryptedApiKeys = encrypted;
+      // Never persist plaintext keys alongside encryptedApiKeys.
+      out.apiKeys = Object.fromEntries(Object.keys(DEFAULTS.apiKeys).map((k) => [k, '']));
+    }
+    return out;
+  }
+
+  function save() {
+    try {
+      // Atomic write: write to a temp file first, then rename over the real file.
+      const dir = path.dirname(filePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = filePath + '.tmp';
+      const diskPayload = serializeForDisk(data);
+      fs.writeFileSync(tmp, JSON.stringify(diskPayload, null, 2), { mode: 0o600 });
+      fs.renameSync(tmp, filePath);
+    } catch (e) {
+      console.error('[store] save failed:', e && e.message ? e.message : String(e));
+    }
+  }
+
+  function load() {
+    if (data) return data;
+    let raw = {};
+    try {
+      raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } catch {
+      data = deepMerge(DEFAULTS, {});
+      return data;
+    }
+
+    const encrypted = raw && typeof raw.encryptedApiKeys === 'object' ? raw.encryptedApiKeys : null;
+    const rawPlainKeys = raw && typeof raw.apiKeys === 'object' ? raw.apiKeys : {};
+    const merged = deepMerge(DEFAULTS, raw);
+    delete merged.encryptedApiKeys;
+
+    let migratedPlaintext = false;
+    if (canEncrypt()) {
+      for (const k of Object.keys(merged.apiKeys)) {
+        const plainVal = typeof rawPlainKeys[k] === 'string' ? rawPlainKeys[k] : '';
+        if (plainVal) {
+          // Migrate legacy plaintext key to safeStorage on disk.
+          merged.apiKeys[k] = plainVal;
+          migratedPlaintext = true;
+        } else if (encrypted && typeof encrypted[k] === 'string' && encrypted[k].length > 0) {
+          try {
+            merged.apiKeys[k] = safeStorageImpl.decryptString(Buffer.from(encrypted[k], 'base64'));
+          } catch (e) {
+            console.error(`[store] failed to decrypt key for ${k}:`, e && e.message ? e.message : String(e));
+            merged.apiKeys[k] = '';
+          }
+        }
+      }
+    }
+
+    data = merged;
+    if (migratedPlaintext) {
+      save();
+    }
     return data;
   }
+
+  return {
+    MAX_AI_RULES_CHARS,
+    getSettings() { return load(); },
+    setSettings(patch) {
+      load();
+      const nextSettings = deepMerge(data, patch || {});
+      // `shortcuts` is an override map where an absent key means "use the default".
+      // deepMerge never deletes keys, so a deep merge would make cleared rebinds
+      // (and "Reset to defaults") sticky. Replace it wholesale instead.
+      if (patch && Object.prototype.hasOwnProperty.call(patch, 'shortcuts')) {
+        nextSettings.shortcuts = { ...(patch.shortcuts || {}) };
+      }
+      nextSettings.baseUrl = normalizeBaseUrl(nextSettings.baseUrl);
+      data = nextSettings;
+      save();
+      return data;
+    }
+  };
+}
+
+const defaultStore = createStore();
+
+module.exports = {
+  ...defaultStore,
+  createStore
 };

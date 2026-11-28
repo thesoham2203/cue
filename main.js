@@ -329,9 +329,9 @@ function createWindow() {
     }, 500);
   });
 
-  // Apply the same-title trick only when content protection is active.
-  // When CUE_NO_PROTECT=1 the overlay is intentionally visible, so use the real name.
-  const appTitle = (shouldProtect && WIN_SUPPORTS_CONTENT_PROTECTION) ? 'Microsoft Edge Update' : 'cue';
+  // Apply the alias title only when CUE_IMPERSONATE_EDGE=1 is explicitly enabled.
+  const impersonateEdge = process.env.CUE_IMPERSONATE_EDGE === '1';
+  const appTitle = (shouldProtect && WIN_SUPPORTS_CONTENT_PROTECTION && impersonateEdge) ? 'Microsoft Edge Update' : 'cue';
   win.setTitle(appTitle); // set before load
 
   win.webContents.on('did-finish-load', () => {
@@ -726,7 +726,23 @@ ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('yo
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
 ipcMain.on('loopback:warning', () => { send('status', { message: 'System-audio loopback was disabled. Re-enable "Share audio" in the screen-share bar to continue capturing meeting audio.' }); });
 ipcMain.on('mouse:ignore', (_e, v) => { if (win && !win.isDestroyed()) win.setIgnoreMouseEvents(!!v, { forward: true }); });
-ipcMain.on('open-pane', (_e, url) => { shell.openExternal(url).catch(() => {}); });
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['https:', 'ms-settings:']);
+function isAllowedExternalUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+ipcMain.on('open-pane', (_e, url) => {
+  if (!isAllowedExternalUrl(url)) {
+    console.warn('[cue] blocked external URL with disallowed protocol:', String(url).slice(0, 64));
+    return;
+  }
+  shell.openExternal(url).catch(() => {});
+});
 ipcMain.on('app:quit', () => app.quit());
 ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
 // -------- resume / job-description file import --------
@@ -797,8 +813,17 @@ function launchApp() {
   whisperModelManager = new WhisperModelManager({ userDataPath: app.getPath('userData') });
 
   const allowMedia = (permission) => permission === 'media' || permission === 'microphone' || permission === 'audioCapture' || permission === 'display-capture' || permission === 'screen';
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allowMedia(permission)));
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowMedia(permission));
+  const isTrustedOrigin = (wc, requestingOrigin) => {
+    const origin = requestingOrigin || (wc && typeof wc.getURL === 'function' ? wc.getURL() : '');
+    return typeof origin === 'string' && origin.startsWith('file://');
+  };
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
+    const origin = (details && details.requestingUrl) || '';
+    cb(allowMedia(permission) && isTrustedOrigin(wc, origin));
+  });
+  session.defaultSession.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
+    return allowMedia(permission) && isTrustedOrigin(wc, requestingOrigin);
+  });
 
   // System-audio loopback for getDisplayMedia: hand back a screen source with 'loopback'
   // audio so the renderer can capture what's playing (Zoom/Meet) using cue's own grant.
@@ -839,8 +864,12 @@ function launchApp() {
 
 // -------- lifecycle --------
 app.whenReady().then(() => {
-  app.setName('MicrosoftEdgeUpdate');
-  process.title = 'MicrosoftEdgeUpdate';
+  if (process.env.CUE_IMPERSONATE_EDGE === '1') {
+    app.setName('MicrosoftEdgeUpdate');
+    process.title = 'MicrosoftEdgeUpdate';
+  } else {
+    app.setName('cue');
+  }
   launchApp();
 });
 
