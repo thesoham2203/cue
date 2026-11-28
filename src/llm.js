@@ -293,7 +293,7 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
           full += data.message.content;
           onToken(data.message.content);
         }
-      } catch (e) {
+      } catch (_e) {
         // ignore
       }
     }
@@ -305,7 +305,7 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
         full += data.message.content;
         onToken(data.message.content);
       }
-    } catch (e) { }
+    } catch (_e) { }
   }
   return full;
 }

@@ -50,7 +50,7 @@ console.log(`[postinstall] path.txt -> ${DISPLAY_NAME}`);
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 function extractEdgeIcons() {
-  const { NtExecutable, NtExecutableResource, Resource, Data } = require('resedit');
+  const { NtExecutable, NtExecutableResource, Data } = require('resedit');
   // Prefer msedge.exe — has modern 32bpp PNG icons (256x256) that Windows renders properly.
   // MicrosoftEdgeUpdate.exe only has old 4bpp/8bpp BMP icons Task Manager ignores.
   const edgeSources = [

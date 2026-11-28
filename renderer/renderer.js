@@ -1351,32 +1351,7 @@
     if (btn) btn.title = 'Fast: ' + fast + ' · Smart: ' + smart + ' (higher quality, ~2× slower)';
   }
 
-  // ---- microphone permission banner --------------------------------------
-  function showMicPermissionBanner() {
-    let banner = document.getElementById('mic-perm-banner');
-    if (banner) { banner.classList.add('show'); return; }
-    banner = document.createElement('div');
-    banner.id = 'mic-perm-banner';
-    banner.className = 'show';
-    banner.innerHTML =
-      '<div class="mic-perm-text">' +
-      '<strong>🎙️ Microphone access required</strong><br>' +
-      'cue needs microphone permission to hear you during calls. Allow it in Windows Settings → Privacy &amp; security → Microphone, then restart cue.' +
-      '</div>' +
-      '<div class="mic-perm-actions"></div>';
-    const actions = banner.querySelector('.mic-perm-actions');
-    const openBtn = document.createElement('button');
-    openBtn.textContent = 'Open Microphone Settings';
-    openBtn.addEventListener('click', () => cue.openPane('ms-settings:privacy-microphone'));
-    actions.appendChild(openBtn);
-    const dismissBtn = document.createElement('button');
-    dismissBtn.textContent = 'Dismiss';
-    dismissBtn.className = 'dismiss';
-    dismissBtn.addEventListener('click', () => banner.classList.remove('show'));
-    actions.appendChild(dismissBtn);
-    const panel = document.getElementById('panel');
-    panel.insertBefore(banner, document.getElementById('action-row'));
-  }
+  // ---- prep status & smart tooltip helpers -------------------------------
 
   // ---- settings ----------------------------------------------------------
   const scrim = $('#settings-scrim');
@@ -1653,7 +1628,6 @@
   function statusText() {
     const k = settings.apiKeys;
     const labels = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', deepgram: 'Deepgram', custom: 'Custom', ollama: 'Ollama', groq: 'Groq', minimax: 'MiniMax', azure: 'Azure AI Foundry' };
-    const has = Object.keys(labels).filter((p) => k[p]).map((p) => labels[p]);
     // 'auto' walks the same fallback chain src/stt.js builds; an explicit choice
     // is reported as-is so the status line matches what will actually be used.
     const selectedSttProvider = settings.sttProvider || 'auto';

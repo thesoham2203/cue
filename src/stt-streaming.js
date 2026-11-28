@@ -5,7 +5,6 @@
 // with sub-200ms latency, interim results, and automatic reconnection.
 
 const { looksLikeHallucination } = require('./stt');
-const { pcmToWav } = require('./wav');
 const { CURRENT_GEMINI_DEFAULT } = require('./llm');
 
 // ============================================================================
@@ -77,7 +76,7 @@ class OpenAIRealtimeSTT {
         try {
           const event = JSON.parse(data.toString());
           this._handleEvent(event);
-        } catch (e) {
+        } catch (_e) {
           // ignore parse errors
         }
       });
@@ -292,7 +291,7 @@ class DeepgramStreamingSTT {
         try {
           const msg = JSON.parse(data.toString());
           this._handleMessage(msg);
-        } catch (e) { /* ignore */ }
+        } catch (_e) { /* ignore */ }
       });
 
       this.ws.on('close', (code) => {
@@ -385,7 +384,7 @@ class DeepgramStreamingSTT {
     this._clearKeepAlive();
     if (this.ws) {
       // Send CloseStream message for clean shutdown
-      try { this.ws.send(JSON.stringify({ type: 'CloseStream' })); } catch (e) { /* ignore */ }
+      try { this.ws.send(JSON.stringify({ type: 'CloseStream' })); } catch (_e) { /* ignore */ }
       this.ws.close(1000);
       this.ws = null;
     }

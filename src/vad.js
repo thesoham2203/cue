@@ -42,7 +42,6 @@ class AdaptiveVAD {
 
   // Process a chunk of Int16 PCM audio
   processChunk(pcmBuffer) {
-    const samples = pcmBuffer.length / 2;
     let offset = 0;
 
     while (offset + this.frameSize * 2 <= pcmBuffer.length) {

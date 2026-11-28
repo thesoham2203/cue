@@ -25,6 +25,7 @@ const { MODES } = require('./src/prompts');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD } = require('./src/vad');
 const { buildInterviewContext, detectCategory } = require('./src/interview-context');
+const { TranscriptStore } = require('./src/transcript-store');
 const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
 
 const { WhisperModelManager } = require('./src/whisper-model-manager');
@@ -58,9 +59,8 @@ const WIN_SUPPORTS_CONTENT_PROTECTION = !isWindows || WIN_BUILD >= 19041;
 const STT_COOLDOWN_MS = 60_000; // 1 minute
 let _sttDisabledAt = 0; // 0 means not disabled
 
-const transcript = []; // { channel, text, ts } — capped at MAX_TRANSCRIPT_TURNS
-const MAX_TRANSCRIPT_TURNS = 200; // ~30–40 minutes of conversation at normal pace
-let conversationSummary = ''; // summarized dropped (trimmed) turns for LLM reference
+const transcriptStore = new TranscriptStore(200);
+const transcript = transcriptStore.turns; // { channel, text, ts } — capped at 200
 const STREAM_INACTIVITY_MS = 25000; // abort a stalled LLM stream so state.busy can't wedge forever
 let whisperModelManager = null;
 let localWhisperTranscriber = null;
@@ -105,32 +105,7 @@ const vad = {
 };
 
 function pushTranscript(turn) {
-  transcript.push(turn);
-  // Trim excess immediately so transcript.length never exceeds MAX_TRANSCRIPT_TURNS.
-  if (transcript.length > MAX_TRANSCRIPT_TURNS) {
-    const dropped = transcript.splice(0, transcript.length - MAX_TRANSCRIPT_TURNS);
-    conversationSummary = summarizeDroppedTurns(dropped);
-  }
-}
-
-/**
- * Summarizes dropped (trimmed) turns for LLM reference when later context is needed.
- * Returns a brief string like "[Earlier: 3 you turns, 5 interviewer questions about X, Y, Z]"
- * or an empty string if there are no dropped turns.
- */
-function summarizeDroppedTurns(drops) {
-  if (!drops || drops.length === 0) return '';
-  const you = drops.filter(t => t.channel === 'you');
-  const them = drops.filter(t => t.channel === 'them');
-  const parts = [];
-  if (you.length > 0) parts.push(`${you.length} you ${you.length === 1 ? 'turn' : 'turns'}`);
-  if (them.length > 0) {
-    // Sample a few distinct topics from 'them' to give the LLM orientation.
-    const sample = them.slice(0, 5).map(t => t.text).filter(Boolean);
-    const topicHint = sample.length > 0 ? `: ${sample.join(', ')}` : '';
-    parts.push(`${them.length} interviewer ${them.length === 1 ? 'question' : 'questions'}${topicHint}`);
-  }
-  return `[Earlier: ${parts.join('; ')}]`;
+  transcriptStore.push(turn);
 }
 
 function send(channel, data) { if (win && !win.isDestroyed()) win.webContents.send(channel, data); }
@@ -608,7 +583,7 @@ async function runFeature(mode, userText) {
     }
 
     const settingsForPrompt = store.getSettings();
-    const contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript, conversationSummary);
+    const contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript, transcriptStore.summary);
     const system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
     const built = def.build({ transcript, userText: userText || '' });
 
@@ -717,8 +692,7 @@ ipcMain.handle('platform:info', () => ({
   winSupportsContentProtection: WIN_SUPPORTS_CONTENT_PROTECTION
 }));
 ipcMain.handle('transcript:clear', () => {
-  transcript.splice(0, transcript.length);
-  conversationSummary = '';
+  transcriptStore.clear();
   return { ok: true };
 });
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
