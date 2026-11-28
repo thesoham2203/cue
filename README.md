@@ -109,7 +109,7 @@ Click the **···** button in the input box (or press `Ctrl ,`) to open **Setti
 | **Ollama** | [ollama.com](https://ollama.com) | Local LLM server. Paste `http://localhost:11434` as the "key" field. No API cost. |
 | **Custom** | Your endpoint or gateway | Any OpenAI-compatible Chat Completions endpoint. |
 
-Your key is stored **only on your computer** (`cue-data.json`) and is sent **only** to your chosen provider. cue has no server and collects nothing.
+Your key is encrypted at rest via Electron's `safeStorage` (Windows DPAPI) in `cue-data.json` on your computer and is sent **only** to your chosen provider. cue has no server and collects nothing.
 
 ### Step 3 — Optional: transcribe locally with whisper.cpp
 
@@ -242,7 +242,7 @@ If the captured meeting audio consists of all-silent or all-identical samples (w
 ## Privacy
 
 - No cue accounts, hosted service, or telemetry. **cue collects nothing.**
-- API keys live only in `cue-data.json` on your machine and are sent only to the provider you chose.
+- API keys are encrypted at rest via Electron `safeStorage` (Windows DPAPI) in `cue-data.json` on your machine and are sent only to the provider you chose. Legacy plaintext keys are migrated automatically on launch.
 - Profile data (résumé, job description, STAR stories) lives in `cue-data.json` and is sent with each LLM request to your selected AI provider.
 - In Local transcription mode, all audio stays on your computer. In cloud transcription modes, audio utterances are sent only to the selected STT provider.
 - Audio utterances and the transcript are kept in memory during a session. cue does not write captured audio to disk.
@@ -262,8 +262,8 @@ CUE_NO_PROTECT=1 npm start  # dev mode: overlay is visible in screen captures
 
 cue is intentionally small and readable:
 - `main.js` — Electron main process: window, IPC, capture orchestration, LLM runner
-- `renderer/` — the glass UI (HTML/CSS/JS, no framework, no build step)
-- `src/` — modular Node.js: LLM factory, STT factory, VAD, utterance segmenter, whisper session, store
+- `renderer/` — the glass UI (`index.html`, `styles.css`, `renderer.js`, `audio-capture.js`, `markdown.js`, `question-detector.js`, `audio-worklet-processor.js`)
+- `src/` — modular Node.js: LLM factory, STT factory, VAD, utterance segmenter, transcript store, whisper session, encrypted settings store
 
 Tests live in `test/` and use Node's built-in `node:test` runner — no external test framework.
 
