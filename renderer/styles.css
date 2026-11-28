@@ -213,6 +213,7 @@ html, body {
 
 /* ============================ Messages ============================ */
 #messages { display: flex; flex-direction: column; overflow-y: auto; max-height: 65vh; }
+#messages { display: flex; flex-direction: column; overflow-y: auto; max-height: clamp(180px, 55vh, 480px); }
 .user-bubble {
   align-self: flex-end;
   max-width: 75%;
@@ -227,10 +228,12 @@ html, body {
 .ai-text {
   color: var(--tx-1);
   font-size: 20px; font-weight: 400; line-height: 1.5; letter-spacing: -0.01em;
+  font-size: clamp(15px, 2.5vw, 20px); font-weight: 400; line-height: 1.5; letter-spacing: -0.01em;
   text-align: left; margin: 14px 0 2px;
   -webkit-user-select: text; user-select: text;
 }
 .ai-text.small { font-size: 16px; line-height: 1.55; }
+.ai-text.small { font-size: clamp(13px, 2vw, 16px); line-height: 1.55; }
 .ai-text .w { display: inline; opacity: 0; animation: fadeUp 180ms ease forwards; }
 .ai-text ul { margin: 8px 0; padding-left: 20px; }
 .ai-text li { margin: 4px 0; }
@@ -278,6 +281,8 @@ html, body {
 #action-row {
   display: flex; align-items: center; flex-wrap: nowrap; gap: 4px;
   margin-top: 6px; white-space: nowrap;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  margin-top: 6px;
 }
 .act {
   display: inline-flex; align-items: center; gap: 6px;
@@ -797,9 +802,14 @@ html, body {
 /* The history sidebar is position:fixed at right:20px and 220px wide. In a 700px
    window the default 624px panel would sit underneath it, so narrow the panel and
    shift it left while the sidebar is open. */
+/* When sidebar is open, shrink and shift panel left so it doesn't sit under sidebar.
+   --sidebar-shift is overridden at narrower breakpoints below. */
 #panel-wrap.sidebar-open {
   width: min(420px, 60vw);
   transform: translateX(-120px);
+  --sidebar-shift: 120px;
+  width: min(420px, calc(100vw - 260px));
+  transform: translateX(calc(-1 * var(--sidebar-shift)));
 }
 
 /* ============================ Transcript viewer ============================ */
@@ -966,3 +976,122 @@ html, body {
 .cs-title { font-size: 15px; font-weight: 620; color: var(--tx-1); line-height: 1.35; }
 .cs-body { margin-top: 10px; color: var(--tx-mut); font-size: 12.5px; line-height: 1.5; white-space: pre-line; }
 .cs-actions { display: flex; gap: 10px; justify-content: center; margin-top: 18px; }
+
+/* ============================ Responsive breakpoints ============================ */
+
+/* ---- Narrow window (≤ 720 px wide) ---- */
+@media (max-width: 720px) {
+  /* Toolbar: tighten spacing so all buttons fit */
+  #toolbar { gap: 2px; padding: 4px 5px; }
+  .drag-pill { padding: 3px 6px; font-size: 11px; }
+  .tb-hide { padding: 4px 8px 4px 7px; font-size: 12px; }
+  .tb-divider { margin: 0 1px; }
+
+  /* Panel fills more of the narrow window */
+  #panel-wrap { width: min(520px, 96vw); }
+  #panel { padding: 14px 14px; }
+
+  /* Sidebar: narrow it and reduce the gap it needs */
+  .transcript-sidebar { width: 180px; right: 8px; }
+  #panel-wrap.sidebar-open {
+    --sidebar-shift: 80px;
+    width: min(320px, calc(100vw - 210px));
+  }
+
+  /* Action row: smaller text so buttons don't crowd */
+  .act { font-size: 13px; padding: 4px 6px; }
+  .act-primary { font-size: 14px; padding: 5px 10px; }
+  .act-secondary { font-size: 12px; padding: 4px 8px; }
+
+  /* User bubble: wider on narrow screens */
+  .user-bubble { max-width: 90%; }
+
+  /* Settings: full width, less padding */
+  #settings { width: min(440px, 97vw); padding: 14px 14px 16px; }
+  .s-tabs { gap: 2px; }
+  .s-tab { font-size: 11px; padding: 6px 3px; min-width: 58px; }
+}
+
+/* ---- Very narrow window (≤ 480 px wide) ---- */
+@media (max-width: 480px) {
+  /* Toolbar: hide drag label to save space */
+  .drag-label { display: none; }
+  .drag-pill { padding: 3px 5px; }
+
+  #panel-wrap { width: 98vw; }
+  #panel { padding: 10px 10px; }
+
+  /* Sidebar moves to bottom strip when very narrow so it doesn't overlap */
+  .transcript-sidebar {
+    width: calc(100vw - 16px);
+    right: 8px;
+    top: auto;
+    bottom: 8px;
+    max-height: 220px;
+  }
+  #panel-wrap.sidebar-open {
+    --sidebar-shift: 0px;
+    width: 98vw;
+    transform: none;
+  }
+
+  /* Tighter composer */
+  #composer { padding: 8px 10px; }
+  #input { font-size: 14px; }
+
+  /* Settings: single-column fields */
+  .s-field { flex-wrap: wrap; }
+  .s-field span { width: auto; flex: 0 0 100%; margin-bottom: 2px; }
+  .s-field input { flex: 0 0 100%; }
+}
+
+/* ---- Wide window (≥ 900 px wide) ---- */
+@media (min-width: 900px) {
+  /* Keep panel from stretching too far on large monitors */
+  #panel-wrap { width: min(640px, 70vw); }
+  /* Give sidebar more breathing room */
+  .transcript-sidebar { right: 28px; }
+  #panel-wrap.sidebar-open {
+    --sidebar-shift: 130px;
+    width: min(440px, calc(100vw - 290px));
+  }
+}
+
+/* ---- Short window (≤ 700 px tall) ---- */
+@media (max-height: 700px) {
+  /* Reduce top padding so panel stays visible */
+  #app { padding-top: 8px; }
+  #panel-wrap { margin-top: 8px; }
+  #panel { padding: 12px 16px; }
+
+  /* Messages: less vertical space so composer is always visible */
+  #messages { max-height: clamp(120px, 40vh, 320px); }
+
+  /* Slightly smaller AI text */
+  .ai-text { font-size: clamp(14px, 2.2vw, 17px); }
+
+  /* Settings: tighten up */
+  #settings { padding: 12px 16px 14px; max-height: 94vh; }
+  .s-label { margin-top: 3px; }
+
+  /* Sidebar: shorter */
+  .transcript-sidebar { max-height: 320px; top: 60px; }
+
+  /* Onboarding: less padding */
+  #onboard { padding: 18px 20px 12px; }
+  .ob-title { font-size: 17px; margin-bottom: 6px; }
+  .ob-body { font-size: 13px; }
+}
+
+/* ---- Very short window (≤ 550 px tall) ---- */
+@media (max-height: 550px) {
+  #messages { max-height: clamp(80px, 30vh, 200px); }
+  .ai-text { font-size: 14px; }
+  #panel { padding: 8px 12px; }
+  #composer { margin-top: 8px; margin-bottom: 14px; }
+  #action-row { margin-top: 4px; }
+
+  /* Hide prep status bar to recover vertical space */
+  .prep-status { display: none; }
+}
+
