@@ -348,6 +348,10 @@ function createWindow() {
     console.log('[cue] renderer gone', JSON.stringify(d));
     recordEvent({ level: 'fatal', event: 'renderer_gone', code: d && d.reason, msg: 'renderer process ended: ' + JSON.stringify(d), frame: 'BrowserWindow' });
   });
+  win.on('closed', () => {
+    clearTimeout(moveSaveTimer);
+    win = null;
+  });
 }
 
 // -------- cloud batch STT (used when streaming is unavailable) --------
@@ -403,6 +407,7 @@ function handleSttError(err, settings) {
 function initStreamingSTT() {
   const settings = store.getSettings();
   streamingMode = false;
+  let fallbackTriggered = false;
 
   ['you', 'them'].forEach((channel) => {
     const sttInstance = createStreamingSTT(settings, channel, {
@@ -417,6 +422,8 @@ function initStreamingSTT() {
       },
       onError: (err) => {
         console.log('[streaming-stt] error', err.provider, err.message);
+        if (fallbackTriggered) return;
+        fallbackTriggered = true;
         const batchFallbackAvailable = createSTT(settings).available;
         stopStreamingSTT(); // close WebSockets and clear keep-alive intervals
         if (batchFallbackAvailable) {
@@ -607,12 +614,16 @@ async function runFeature(mode, userText) {
 
     // Watchdog: a provider that stalls mid-stream would otherwise hang the await forever,
     // leaving state.busy = true and wedging every later question until an app restart.
+    const abortController = new AbortController();
     let watchdog = null;
     let rearm = () => {};
     const stalled = new Promise((_res, reject) => {
       rearm = () => {
         clearTimeout(watchdog);
-        watchdog = setTimeout(() => reject(new Error('the model stopped responding (timed out). Please try again.')), STREAM_INACTIVITY_MS);
+        watchdog = setTimeout(() => {
+          abortController.abort();
+          reject(new Error('the model stopped responding (timed out). Please try again.'));
+        }, STREAM_INACTIVITY_MS);
       };
       rearm();
     });
@@ -622,6 +633,7 @@ async function runFeature(mode, userText) {
           system,
           turns: [{ role: 'user', text: built }],
           imageDataUrl,
+          signal: abortController.signal,
           onToken: (t) => { if (streamSettled) return; rearm(); send('llm:token', { text: t }); }
         }),
         stalled
@@ -688,7 +700,8 @@ ipcMain.handle('whisper:model-import', async (_event, modelId) => {
   if (activeWhisperModelId === modelId) {
     throw new Error('Stop listening before replacing the active model.');
   }
-  const selection = await dialog.showOpenDialog(win, {
+  const parentWin = win && !win.isDestroyed() ? win : undefined;
+  const selection = await dialog.showOpenDialog(parentWin, {
     title: `Import ggml-${modelId}.bin`,
     properties: ['openFile'],
     filters: [{ name: 'whisper.cpp model', extensions: ['bin'] }]
@@ -705,13 +718,14 @@ ipcMain.handle('platform:info', () => ({
 }));
 ipcMain.handle('transcript:clear', () => {
   transcript.splice(0, transcript.length);
+  conversationSummary = '';
   return { ok: true };
 });
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
 ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
 ipcMain.on('loopback:warning', () => { send('status', { message: 'System-audio loopback was disabled. Re-enable "Share audio" in the screen-share bar to continue capturing meeting audio.' }); });
-ipcMain.on('mouse:ignore', (_e, v) => { if (win) win.setIgnoreMouseEvents(!!v, { forward: true }); });
+ipcMain.on('mouse:ignore', (_e, v) => { if (win && !win.isDestroyed()) win.setIgnoreMouseEvents(!!v, { forward: true }); });
 ipcMain.on('open-pane', (_e, url) => { shell.openExternal(url).catch(() => {}); });
 ipcMain.on('app:quit', () => app.quit());
 ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
@@ -720,7 +734,8 @@ ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
 // The parsed text is RETURNED to the renderer, which drops it into the existing
 // #resume-text / #job-description textareas so settings keep a single source of truth.
 async function pickAndParseDocument() {
-  const res = await dialog.showOpenDialog(win, {
+  const parentWin = win && !win.isDestroyed() ? win : undefined;
+  const res = await dialog.showOpenDialog(parentWin, {
     properties: ['openFile'],
     filters: [{ name: 'Resume / Job description', extensions: ['pdf', 'docx'] }]
   });

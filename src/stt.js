@@ -30,7 +30,7 @@ function buildVocabPrompt(settings) {
   return prompt;
 }
 
-async function transcribeOpenAI(apiKey, wav, model, baseURL, prompt) {
+async function transcribeOpenAI(apiKey, wav, model, baseURL, prompt, signal) {
   const OpenAI = require('openai');
   const toFile = OpenAI.toFile || require('openai/uploads').toFile;
   const client = new OpenAI({ apiKey, baseURL });
@@ -41,11 +41,11 @@ async function transcribeOpenAI(apiKey, wav, model, baseURL, prompt) {
     // No `language` → Whisper auto-detects per utterance (Hindi / Marathi / English / …).
     temperature: 0,
     prompt: prompt || ''
-  });
+  }, signal ? { signal } : undefined);
   return (res.text || '').trim();
 }
 
-async function transcribeGemini(apiKey, wav) {
+async function transcribeGemini(apiKey, wav, signal) {
   const { GoogleGenAI } = require('@google/genai');
   const ai = new GoogleGenAI({ apiKey });
   const res = await ai.models.generateContent({
@@ -53,7 +53,8 @@ async function transcribeGemini(apiKey, wav) {
     contents: [{ role: 'user', parts: [
       { text: 'Transcribe this audio verbatim. Return only the spoken words with no commentary. If there is no clear speech, return an empty response.' },
       { inlineData: { mimeType: 'audio/wav', data: wav.toString('base64') } }
-    ] }]
+    ] }],
+    ...(signal ? { config: { abortSignal: signal } } : {})
   });
   return ((res && res.text) || '').trim();
 }
@@ -73,20 +74,21 @@ function createSTT(settings) {
   const vocabPrompt = buildVocabPrompt(settings);
   const chain = [];
   if ((effectiveProvider === 'auto' || effectiveProvider === 'openai') && keys.openai) {
-    chain.push({ p: 'openai', fn: (wav) => transcribeOpenAI(keys.openai, wav, settings.sttModel, undefined, vocabPrompt) });
+    chain.push({ p: 'openai', fn: (wav, signal) => transcribeOpenAI(keys.openai, wav, settings.sttModel, undefined, vocabPrompt, signal) });
   }
   if ((effectiveProvider === 'auto' || effectiveProvider === 'groq') && keys.groq) {
-    chain.push({ p: 'groq', fn: (wav) => transcribeOpenAI(keys.groq, wav, 'whisper-large-v3-turbo', 'https://api.groq.com/openai/v1', vocabPrompt) });
+    chain.push({ p: 'groq', fn: (wav, signal) => transcribeOpenAI(keys.groq, wav, 'whisper-large-v3-turbo', 'https://api.groq.com/openai/v1', vocabPrompt, signal) });
   }
   if ((effectiveProvider === 'auto' || effectiveProvider === 'gemini') && keys.gemini) {
-    chain.push({ p: 'gemini', fn: (wav) => transcribeGemini(keys.gemini, wav) });
+    chain.push({ p: 'gemini', fn: (wav, signal) => transcribeGemini(keys.gemini, wav, signal) });
   }
 
 
   let disabledUntil = 0;
   let lastProvider = null;
-  // AbortController shared across all transcribe() calls in this chain.
-  let abortController = null;
+  // Track per-call AbortControllers so concurrent channels ('you' and 'them')
+  // do not overwrite each other's cancellation handle.
+  const activeControllers = new Set();
 
   return {
     available: chain.length > 0,
@@ -95,43 +97,46 @@ function createSTT(settings) {
       if (!chain.length || !pcm || pcm.length < 3200) return { text: '' };
       const now = Date.now();
       if (disabledUntil && now < disabledUntil) return { text: '', error: { provider: lastProvider, message: `Temporary ${lastProvider || 'provider'} quota or rate-limit; waiting 30s before retrying.` } };
-      // Create a new AbortController for this call; stored as `abortController` so
-      // stop() can interrupt in-flight requests.
-      abortController = new AbortController();
-      const { signal } = abortController;
+      const controller = new AbortController();
+      activeControllers.add(controller);
+      const { signal } = controller;
       const wav = pcmToWav(pcm, 16000, 1);
       let lastErr = null;
-      for (const c of chain) {
-        if (signal.aborted) return { text: '', error: { provider: c.p, message: 'transcribe aborted' } };
-        try {
-          const text = await c.fn(wav);
+      try {
+        for (const c of chain) {
           if (signal.aborted) return { text: '', error: { provider: c.p, message: 'transcribe aborted' } };
-          disabledUntil = 0;
-          lastProvider = c.p;
-          if (looksLikeHallucination(text)) return { text: '', provider: c.p };
-          return { text, provider: c.p };
-        } catch (e) {
-          if (signal.aborted) return { text: '', error: { provider: c.p, message: 'transcribe aborted' } };
-          // Shares detection/wording with the LLM error path (src/llm.js) so a
-          // 404 (dead/misspelled model) or 429 (quota) reads the same whether it
-          // came from a chat request or a transcription request.
-          const quota = isQuotaError(e);
-          const message = formatProviderErrorMessage(e, c.p);
-          lastErr = { status: e && e.status, code: e && e.code, message, provider: c.p };
-          if (quota) {
+          try {
+            const text = await c.fn(wav, signal);
+            if (signal.aborted) return { text: '', error: { provider: c.p, message: 'transcribe aborted' } };
+            disabledUntil = 0;
             lastProvider = c.p;
-            disabledUntil = now + 30000;
-            break;
+            if (looksLikeHallucination(text)) return { text: '', provider: c.p };
+            return { text, provider: c.p };
+          } catch (e) {
+            if (signal.aborted) return { text: '', error: { provider: c.p, message: 'transcribe aborted' } };
+            // Shares detection/wording with the LLM error path (src/llm.js) so a
+            // 404 (dead/misspelled model) or 429 (quota) reads the same whether it
+            // came from a chat request or a transcription request.
+            const quota = isQuotaError(e);
+            const message = formatProviderErrorMessage(e, c.p);
+            lastErr = { status: e && e.status, code: e && e.code, message, provider: c.p };
+            if (quota) {
+              lastProvider = c.p;
+              disabledUntil = now + 30000;
+              break;
+            }
           }
         }
+        return { text: '', error: lastErr };
+      } finally {
+        activeControllers.delete(controller);
       }
-      return { text: '', error: lastErr };
     },
     abort() {
-      if (abortController) {
-        abortController.abort();
-        abortController = null;
+      for (const controller of activeControllers) {
+        controller.abort();
       }
+      activeControllers.clear();
     }
   };
 }

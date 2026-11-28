@@ -27,12 +27,16 @@ class OpenAIRealtimeSTT {
     this._reconnectAttempts = 0;
     this._maxReconnectAttempts = 5;
     this._reconnectDelay = 1000;
+    this._reconnectTimer = null;
+    this._manualClose = false;
     this._pendingAudio = [];
     this._sessionReady = false;
   }
 
   async connect() {
     if (this.ws && this.connected) return;
+    this._manualClose = false;
+    if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
 
     try {
       const WebSocket = require('ws');
@@ -82,7 +86,7 @@ class OpenAIRealtimeSTT {
         this.connected = false;
         this._sessionReady = false;
         this.onStatusChange('disconnected');
-        if (code !== 1000 && !this.reconnecting) {
+        if (code !== 1000 && !this._manualClose && !this.reconnecting) {
           this._attemptReconnect();
         }
       });
@@ -188,6 +192,7 @@ class OpenAIRealtimeSTT {
   }
 
   _attemptReconnect() {
+    if (this._manualClose) return;
     if (this._reconnectAttempts >= this._maxReconnectAttempts) {
       this.onError({ provider: 'openai-realtime', message: 'Max reconnection attempts reached', status: null });
       return;
@@ -195,13 +200,21 @@ class OpenAIRealtimeSTT {
     this.reconnecting = true;
     this._reconnectAttempts++;
     const delay = this._reconnectDelay * Math.pow(2, this._reconnectAttempts - 1);
-    setTimeout(() => {
+    if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = null;
       this.reconnecting = false;
-      this.connect();
+      if (!this._manualClose) this.connect();
     }, Math.min(delay, 16000));
   }
 
   disconnect() {
+    this._manualClose = true;
+    this.reconnecting = false;
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
     this._sessionReady = false;
     this._pendingAudio = [];
     if (this.ws) {
@@ -230,12 +243,16 @@ class DeepgramStreamingSTT {
     this._reconnectAttempts = 0;
     this._maxReconnectAttempts = 5;
     this._reconnectDelay = 1000;
+    this._reconnectTimer = null;
+    this._manualClose = false;
     this._keepAliveInterval = null;
     this._committed = ''; // is_final segments not yet closed out by speech_final
   }
 
   async connect() {
     if (this.ws && this.connected) return;
+    this._manualClose = false;
+    if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
 
     try {
       const WebSocket = require('ws');
@@ -282,7 +299,7 @@ class DeepgramStreamingSTT {
         this.connected = false;
         this._clearKeepAlive();
         this.onStatusChange('disconnected');
-        if (code !== 1000) this._attemptReconnect();
+        if (code !== 1000 && !this._manualClose) this._attemptReconnect();
       });
 
       this.ws.on('error', (err) => {
@@ -344,16 +361,26 @@ class DeepgramStreamingSTT {
   }
 
   _attemptReconnect() {
+    if (this._manualClose) return;
     if (this._reconnectAttempts >= this._maxReconnectAttempts) {
       this.onError({ provider: 'deepgram', message: 'Max reconnection attempts reached', status: null });
       return;
     }
     this._reconnectAttempts++;
     const delay = this._reconnectDelay * Math.pow(2, this._reconnectAttempts - 1);
-    setTimeout(() => this.connect(), Math.min(delay, 16000));
+    if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = null;
+      if (!this._manualClose) this.connect();
+    }, Math.min(delay, 16000));
   }
 
   disconnect() {
+    this._manualClose = true;
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
     this._flushCommitted();
     this._clearKeepAlive();
     if (this.ws) {

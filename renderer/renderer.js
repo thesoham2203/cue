@@ -116,17 +116,21 @@
   }
 
   // ---- transcript helpers ------------------------------------------------
-  // NOTE: The old transcript-list element was renamed to ts-list.
-  // These helpers are now deprecated but kept for compatibility.
-  // The main sidebar uses appendTranscriptHistoryTurn() instead.
-  let transcriptInterimEl = null;
+  const tsSidebarInterimEls = { you: null, them: null };
 
-  // FIX #1: Updated to use ts-list instead of non-existent transcript-list
-
-  function clearTranscriptInterim() {
-    if (transcriptInterimEl) {
-      transcriptInterimEl.remove();
-      transcriptInterimEl = null;
+  function clearTranscriptInterim(channel) {
+    if (channel) {
+      if (tsSidebarInterimEls[channel]) {
+        tsSidebarInterimEls[channel].remove();
+        tsSidebarInterimEls[channel] = null;
+      }
+      return;
+    }
+    for (const ch of ['you', 'them']) {
+      if (tsSidebarInterimEls[ch]) {
+        tsSidebarInterimEls[ch].remove();
+        tsSidebarInterimEls[ch] = null;
+      }
     }
   }
 
@@ -600,7 +604,6 @@
       // FIX #1: Use ts-list instead of non-existent transcript-list
       const list = document.getElementById('ts-list');
       if (list) list.innerHTML = '<div class="ts-placeholder">Conversation history will appear here when listening.</div>';
-      transcriptInterimEl = null;
       clearTranscriptSidebar(); // clear the history sidebar too
       hardClearSTTFill(); // clear the input box too
 
@@ -945,7 +948,6 @@
   }
 
   // ---- transcript history sidebar (hidden by default, manual toggle) ----
-  let tsSidebarInterimEl = null;
   let sidebarOpen = false;
   // Track last committed row per channel — all chunks from same speaker go in one row
   const tsLastRow = { you: null, them: null };
@@ -1009,23 +1011,26 @@
     if (ph) ph.remove();
 
     if (isInterim) {
-      // Update the single floating interim row
-      if (!tsSidebarInterimEl) {
-        tsSidebarInterimEl = document.createElement('div');
-        tsSidebarInterimEl.className = 'ts-turn ts-' + channel + ' ts-interim-row';
+      // Maintain separate interim rows per channel so concurrent speakers
+      // keep their own speaker attribution and do not overwrite each other.
+      let interimRow = tsSidebarInterimEls[channel];
+      if (!interimRow || !interimRow.isConnected) {
+        interimRow = document.createElement('div');
+        interimRow.className = 'ts-turn ts-' + channel + ' ts-interim-row';
         const chLabel = document.createElement('span');
         chLabel.className = 'ts-channel';
         chLabel.textContent = channel === 'them' ? 'Them' : 'You';
         const txt = document.createElement('span');
         txt.className = 'ts-text ts-interim';
-        tsSidebarInterimEl.appendChild(chLabel);
-        tsSidebarInterimEl.appendChild(txt);
-        list.appendChild(tsSidebarInterimEl);
+        interimRow.appendChild(chLabel);
+        interimRow.appendChild(txt);
+        list.appendChild(interimRow);
+        tsSidebarInterimEls[channel] = interimRow;
       }
-      tsSidebarInterimEl.querySelector('.ts-text').textContent = text;
+      interimRow.querySelector('.ts-text').textContent = text;
     } else {
-      // Remove interim row
-      if (tsSidebarInterimEl) { tsSidebarInterimEl.remove(); tsSidebarInterimEl = null; }
+      // Remove interim row for this channel
+      clearTranscriptInterim(channel);
 
       const existingRow = tsLastRow[channel];
       const useExisting = existingRow && existingRow.isConnected;
@@ -1071,7 +1076,7 @@
   function clearTranscriptSidebar() {
     const list = document.getElementById('ts-list');
     if (list) list.innerHTML = '<div class="ts-placeholder">Conversation history will appear here when listening.</div>';
-    tsSidebarInterimEl = null;
+    clearTranscriptInterim();
     tsLastRow.you = null; tsLastRow.them = null;
     clearTimeout(tsRowTimer.you); clearTimeout(tsRowTimer.them);
   }
@@ -1171,7 +1176,7 @@
     setLiveDotState('idle');
     // Clear interim when we get a final
     if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
-    clearTranscriptInterim();
+    clearTranscriptInterim(channel);
     clearInputInterim(); // FIX #12: Clear interim text from input area
     // sidebar: the final turn is added via the 'transcript' event below
   });
@@ -1766,7 +1771,7 @@
   async function refreshWhisperModels() {
     const status = $('#whisper-status');
     try {
-      const previousSelection = $('#whisper-model').value || settings.localWhisper?.modelId || 'base.en';
+      const previousSelection = $('#whisper-model').value || settings.localWhisper?.modelId || 'large-v3-turbo';
       whisperOverview = await cue.whisperModels();
       const runtimeBadge = $('#whisper-runtime-status');
       runtimeBadge.classList.toggle('ready', whisperOverview.runtime.available);
@@ -1785,7 +1790,7 @@
         select.appendChild(option);
       }
       const selectionExists = whisperOverview.models.some((model) => model.id === previousSelection);
-      select.value = selectionExists ? previousSelection : 'base.en';
+      select.value = selectionExists ? previousSelection : 'large-v3-turbo';
       if (!settings.localWhisper) settings.localWhisper = {};
       settings.localWhisper.modelId = select.value;
       status.textContent = whisperOverview.runtime.available
@@ -1887,7 +1892,7 @@
     settings.models[settings.provider].smart = $('#model-smart').value.trim();
     // Transcription
     if (!settings.localWhisper) settings.localWhisper = {};
-    settings.localWhisper.modelId = $('#whisper-model').value || settings.localWhisper.modelId || 'base.en';
+    settings.localWhisper.modelId = $('#whisper-model').value || settings.localWhisper.modelId || 'large-v3-turbo';
     settings.localWhisper.language = $('#whisper-language').value || 'auto';
     settings.localWhisper.threads = Math.max(0, Math.min(64, Number.parseInt($('#whisper-threads').value, 10) || 0));
     // Audio devices
