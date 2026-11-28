@@ -32,33 +32,11 @@
   const MAX_RESPONSES = 20;
   let micOff = false;    // true when "Mic Off" is selected — no audio captured
 
+  const { renderMarkdown } = window.CueMarkdown;
+  const { isLikelyCompleteQuestion, getQuestionConfidence } = window.CueQuestionDetector;
+  const { createPcmPipeline } = window.CueAudioCapture;
+
   const messages = $('#messages');
-
-  function esc(s) { return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
-
-  // minimal, safe markdown: fenced code, bullets, inline code, bold, paragraphs
-  function renderMarkdown(text) {
-    const lines = text.split('\n');
-    let html = '', inCode = false, inList = false, buf = [];
-    const flushP = () => { if (buf.length) { html += '<p>' + inline(buf.join(' ')) + '</p>'; buf = []; } };
-    const inline = (s) => esc(s)
-      .replace(/`([^`]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    for (const raw of lines) {
-      const line = raw;
-      if (/^```/.test(line.trim())) {
-        if (!inCode) { flushP(); if (inList) { html += '</ul>'; inList = false; } html += '<pre><code>'; inCode = true; }
-        else { html += '</code></pre>'; inCode = false; }
-        continue;
-      }
-      if (inCode) { html += esc(line) + '\n'; continue; }
-      if (/^\s*[-*]\s+/.test(line)) { flushP(); if (!inList) { html += '<ul>'; inList = true; } html += '<li>' + inline(line.replace(/^\s*[-*]\s+/, '')) + '</li>'; continue; }
-      if (line.trim() === '') { flushP(); if (inList) { html += '</ul>'; inList = false; } continue; }
-      buf.push(line.trim());
-    }
-    flushP(); if (inList) html += '</ul>'; if (inCode) html += '</code></pre>';
-    return html;
-  }
 
   function clearMessages() { messages.innerHTML = ''; aiEl = null; caretEl = null; }
 
@@ -182,54 +160,6 @@
   // Question history for undo (Ctrl+Z)
   const questionHistory = [];
   const MAX_QUESTION_HISTORY = 10;
-
-  // ---- Question completeness detection ----
-  function isLikelyCompleteQuestion(text) {
-    const trimmed = (text || '').trim();
-
-    // Must be substantial (not just filler words)
-    if (trimmed.length < 12) return false;
-
-    // High confidence: ends with question mark
-    if (/\?$/.test(trimmed)) return true;
-
-    // High confidence: behavioral interview patterns (these are complete even without ?)
-    const behavioralPatterns = [
-      /tell me about a time/i,
-      /give me an example/i,
-      /describe a (situation|time|project|challenge)/i,
-      /walk me through/i,
-      /can you (tell|describe|explain|share)/i,
-      /what (was|were|is|are) your/i,
-      /how (did|do|would) you/i,
-      /why (did|do|are|should)/i,
-      /what (did|do|would) you/i,
-      /tell me about yourself/i,
-      /tell me about your/i,
-      /what.{1,30}(biggest|greatest|most|hardest|proudest)/i,
-      /have you ever/i
-    ];
-    if (behavioralPatterns.some(p => p.test(trimmed))) return true;
-
-    // Medium confidence: question starters with substantial content
-    const questionStarters = /^(what|how|why|when|where|who|which|tell|describe|explain|can|could|would|should|have|did|do|is|are|was|were)/i;
-    if (questionStarters.test(trimmed) && trimmed.length > 25) return true;
-
-    // Medium confidence: ends with common question endings
-    if (/(about that|for us|to us|with you|for you|about it|to share|you handle|you approach|your experience|your background)\s*$/i.test(trimmed)) return true;
-
-    return false;
-  }
-
-  // ---- Get question confidence level ----
-  function getQuestionConfidence(text) {
-    const trimmed = (text || '').trim();
-    if (trimmed.length < 8) return 'low';
-    if (/\?$/.test(trimmed)) return 'high';
-    if (isLikelyCompleteQuestion(trimmed)) return 'medium';
-    if (trimmed.length > 20) return 'accumulating';
-    return 'low';
-  }
 
   // ---- Update visual state based on question readiness ----
   // FIX #8: Batch class updates to avoid flicker
@@ -612,14 +542,10 @@
     });
   }
 
-  // ---- capture: mic (renderer side) — uses AudioWorklet (modern, off-main-thread) ----
-  let audioCtx = null, micStream = null, micWorklet = null, micStarting = false;
+  // ---- capture: mic (renderer side) — uses AudioWorklet via shared CueAudioCapture ----
+  let micStream = null, micPipeline = null, micStarting = false;
   async function startMic() {
-    // getUserMedia is async, so `if (micStream) return` alone loses the race when
-    // startMic fires twice in quick succession (e.g. capture:state + a device
-    // change) and spins up two AudioContexts that fight over addModule('...').
     if (micStream || micStarting) return;
-    // "Mic Off" sentinel — the user deliberately chose no microphone.
     if (micOff) return;
     micStarting = true;
     try {
@@ -631,15 +557,8 @@
         channelCount: 1,
         sampleRate: 16000
       };
-      // `ideal` (not `exact`): if the saved device was unplugged, fall back to the
-      // default input instead of throwing NotFoundError and capturing nothing.
       if (wantId) audioConstraints.deviceId = { ideal: wantId };
       micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
-      // getUserMedia can resolve with a stream that has no usable audio track
-      // (e.g. a virtual/placeholder device, or a device that was unplugged
-      // between permission grant and capture start). Fail loudly here instead
-      // of silently wiring up an AudioWorklet to nothing — that produces the
-      // "cue never hears me, no error shown" symptom with no diagnostic at all.
       const [track] = micStream.getAudioTracks();
       if (!track) {
         micStream.getTracks().forEach((t) => t.stop());
@@ -648,43 +567,11 @@
         return;
       }
       cue.log('mic stream started: track=' + (track.label || '(no label — permission may be stale)') + ' muted=' + track.muted);
-      audioCtx = new AudioContext({ sampleRate: 16000 });
-      cue.log('mic AudioContext sampleRate=' + audioCtx.sampleRate);
-
-      // Use AudioWorklet for low-latency, off-main-thread processing
-      try {
-        await audioCtx.audioWorklet.addModule('audio-worklet-processor.js');
-        const source = audioCtx.createMediaStreamSource(micStream);
-        micWorklet = new AudioWorkletNode(audioCtx, 'cue-audio-processor');
-        micWorklet.port.onmessage = (e) => {
-          cue.micPcm(e.data);
-        };
-        source.connect(micWorklet);
-        // Don't connect to destination — we just capture, don't play
-        cue.log('mic AudioWorklet processor attached');
-      } catch (workletErr) {
-        // Fallback to ScriptProcessor if AudioWorklet fails (shouldn't happen in Electron 33+)
-        cue.log('AudioWorklet failed, falling back to ScriptProcessor: ' + workletErr.message);
-        const micNode = audioCtx.createMediaStreamSource(micStream);
-        const micProc = audioCtx.createScriptProcessor(4096, 1, 1);
-        const sink = audioCtx.createGain(); sink.gain.value = 0;
-        micNode.connect(micProc); micProc.connect(sink); sink.connect(audioCtx.destination);
-        micProc.onaudioprocess = (e) => {
-          const f = e.inputBuffer.getChannelData(0);
-          const out = new Int16Array(f.length);
-          for (let i = 0; i < f.length; i++) { const s = Math.max(-1, Math.min(1, f[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
-          cue.micPcm(out.buffer);
-        };
-        micWorklet = { _legacy: true, proc: micProc, node: micNode, sink };
-      }
+      micPipeline = await createPcmPipeline(micStream, (buf) => cue.micPcm(buf), 'mic');
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
       const name = err && err.name;
       cue.log('mic error: ' + name + ' — ' + message);
-      // getUserMedia's DOMException.name is the reliable signal here — the
-      // .message text varies by Chromium version and isn't meant for users.
-      // Distinguishing "no device" from "denied" from "in use elsewhere"
-      // turns one generic dead end into three different next actions.
       if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
         showStatus('No microphone was found. Plug one in, or pick a default input device in your OS sound settings, then try again.');
       } else if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
@@ -699,25 +586,13 @@
     }
   }
   function stopMic() {
-    if (micWorklet) {
-      if (micWorklet._legacy) {
-        micWorklet.proc.disconnect(); micWorklet.proc.onaudioprocess = null;
-        micWorklet.node.disconnect(); micWorklet.sink.disconnect();
-      } else {
-        micWorklet.disconnect();
-      }
-      micWorklet = null;
-    }
-    if (audioCtx) { audioCtx.close(); audioCtx = null; }
+    if (micPipeline) { micPipeline.stop(); micPipeline = null; }
     if (micStream) { micStream.getTracks().forEach((t) => t.stop()); micStream = null; }
   }
 
   // ---- capture: system/meeting audio (getDisplayMedia loopback, in cue's process) ----
-  let sysStream = null, sysCtx = null, sysWorklet = null, sysStarting = false;
+  let sysStream = null, sysPipeline = null, sysStarting = false;
   async function startSystemAudio() {
-    // Called both from the stop-btn click (fresh user gesture for getDisplayMedia) and from the
-    // capture:state handler. getDisplayMedia is async, so `if (sysStream) return` alone loses the
-    // race and can open a second loopback stream that is then orphaned.
     if (sysStream || sysStarting) return;
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
       cue.log('system audio unavailable: getDisplayMedia not supported');
@@ -738,7 +613,6 @@
       }
       sysStream = stream;
 
-      // Detect if the loopback track becomes muted (user unchecked "Share audio" in the picker).
       let loopbackWarningSent = false;
       function checkLoopback() {
         if (loopbackWarningSent) return;
@@ -753,36 +627,8 @@
         t.addEventListener('unmute', () => { loopbackWarningSent = false; });
         t.addEventListener('ended', checkLoopback);
       });
-      // Also check synchronously in case the track is already muted.
       checkLoopback();
-      sysCtx = new AudioContext({ sampleRate: 16000 });
-      cue.log('system AudioContext sampleRate=' + sysCtx.sampleRate);
-
-      // Use AudioWorklet for system audio too
-      try {
-        await sysCtx.audioWorklet.addModule('audio-worklet-processor.js');
-        const source = sysCtx.createMediaStreamSource(new MediaStream(tracks));
-        sysWorklet = new AudioWorkletNode(sysCtx, 'cue-audio-processor');
-        sysWorklet.port.onmessage = (e) => {
-          cue.systemPcm(e.data);
-        };
-        source.connect(sysWorklet);
-        cue.log('system audio: AudioWorklet capturing loopback');
-      } catch (workletErr) {
-        // Fallback to ScriptProcessor
-        cue.log('system audio AudioWorklet failed, using ScriptProcessor: ' + workletErr.message);
-        const sysNode = sysCtx.createMediaStreamSource(new MediaStream(tracks));
-        const sysProc = sysCtx.createScriptProcessor(4096, 1, 1);
-        const sink = sysCtx.createGain(); sink.gain.value = 0;
-        sysNode.connect(sysProc); sysProc.connect(sink); sink.connect(sysCtx.destination);
-        sysProc.onaudioprocess = (e) => {
-          const f = e.inputBuffer.getChannelData(0);
-          const out = new Int16Array(f.length);
-          for (let i = 0; i < f.length; i++) { const s = Math.max(-1, Math.min(1, f[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
-          cue.systemPcm(out.buffer);
-        };
-        sysWorklet = { _legacy: true, proc: sysProc, node: sysNode, sink };
-      }
+      sysPipeline = await createPcmPipeline(new MediaStream(tracks), (buf) => cue.systemPcm(buf), 'system');
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
       cue.log('system audio error: ' + message);
@@ -792,16 +638,7 @@
     }
   }
   function stopSystemAudio() {
-    if (sysWorklet) {
-      if (sysWorklet._legacy) {
-        sysWorklet.proc.disconnect(); sysWorklet.proc.onaudioprocess = null;
-        sysWorklet.node.disconnect(); sysWorklet.sink.disconnect();
-      } else {
-        sysWorklet.disconnect();
-      }
-      sysWorklet = null;
-    }
-    if (sysCtx) { sysCtx.close(); sysCtx = null; }
+    if (sysPipeline) { sysPipeline.stop(); sysPipeline = null; }
     if (sysStream) { sysStream.getTracks().forEach((t) => t.stop()); sysStream = null; }
   }
 

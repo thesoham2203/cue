@@ -105,15 +105,31 @@ function stripDataUrl(dataUrl) {
   return m ? { mime: m[1], b64: m[2] } : null;
 }
 
-async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, signal }) {
-  const OpenAI = require('openai');
-  const client = new OpenAI(baseURL ? { apiKey, baseURL } : { apiKey });
+// Cache SDK clients per (constructor, credentials/endpoint) so repeated turns
+// reuse HTTP keep-alive pools in production while test mocks get fresh instances.
+const _clientCache = new WeakMap();
+function getCachedClient(ctor, cacheKey, factory) {
+  let byKey = _clientCache.get(ctor);
+  if (!byKey) {
+    byKey = new Map();
+    _clientCache.set(ctor, byKey);
+  }
+  let client = byKey.get(cacheKey);
+  if (!client) {
+    client = factory();
+    byKey.set(cacheKey, client);
+  }
+  return client;
+}
+
+function buildOpenAIMessages(system, turns, imageDataUrl) {
   const messages = [{ role: 'system', content: system }];
   turns.forEach((t, i) => {
     const last = i === turns.length - 1;
     if (last && imageDataUrl && t.role === 'user') {
       messages.push({
-        role: 'user', content: [
+        role: 'user',
+        content: [
           { type: 'text', text: t.text },
           { type: 'image_url', image_url: { url: imageDataUrl } }
         ]
@@ -122,6 +138,15 @@ async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUr
       messages.push({ role: t.role, content: t.text });
     }
   });
+  return messages;
+}
+
+async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, signal }) {
+  const OpenAI = require('openai');
+  const client = getCachedClient(OpenAI, `openai:${apiKey}:${baseURL || ''}`, () =>
+    new OpenAI(baseURL ? { apiKey, baseURL } : { apiKey })
+  );
+  const messages = buildOpenAIMessages(system, turns, imageDataUrl);
   const stream = await client.chat.completions.create(
     { model, messages, stream: true, max_tokens: maxTokens },
     signal ? { signal } : undefined
@@ -149,23 +174,12 @@ function normalizeAzureBaseURL(raw) {
 async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, endpoint, signal }) {
   const url = normalizeAzureBaseURL(endpoint);
   if (!url) throw new Error('Missing Azure endpoint. Add your Azure AI Foundry or Azure OpenAI endpoint in Settings.');
-  const messages = [{ role: 'system', content: system }];
-  turns.forEach((t, i) => {
-    const last = i === turns.length - 1;
-    if (last && imageDataUrl && t.role === 'user') {
-      messages.push({ role: 'user', content: [
-        { type: 'text', text: t.text },
-        { type: 'image_url', image_url: { url: imageDataUrl } }
-      ] });
-    } else {
-      messages.push({ role: t.role, content: t.text });
-    }
-  });
+  const messages = buildOpenAIMessages(system, turns, imageDataUrl);
   const OpenAI = require('openai');
-  let client;
-  if (/openai\.azure\.com/i.test(url)) {
-    client = new OpenAI.AzureOpenAI({ endpoint: url.replace(/\/openai$/i, ''), apiKey, apiVersion: '2024-10-21' });
-  } else {
+  const client = getCachedClient(OpenAI, `azure:${apiKey}:${url}`, () => {
+    if (/openai\.azure\.com/i.test(url)) {
+      return new OpenAI.AzureOpenAI({ endpoint: url.replace(/\/openai$/i, ''), apiKey, apiVersion: '2024-10-21' });
+    }
     // Foundry / OpenAI-compatible base: force the `api-key` header and drop the
     // Authorization header the SDK adds by default (those hosts don't take a Bearer key).
     const azureFetch = async (input, init) => {
@@ -174,8 +188,8 @@ async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxToke
       headers.delete('authorization');
       return fetch(input, { ...init, headers });
     };
-    client = new OpenAI({ baseURL: url, apiKey, fetch: azureFetch });
-  }
+    return new OpenAI({ baseURL: url, apiKey, fetch: azureFetch });
+  });
   const stream = await client.chat.completions.create(
     { model, messages, stream: true, max_completion_tokens: maxTokens },
     signal ? { signal } : undefined
@@ -191,7 +205,7 @@ async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxToke
 
 async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, signal }) {
   const Anthropic = require('@anthropic-ai/sdk');
-  const client = new Anthropic({ apiKey });
+  const client = getCachedClient(Anthropic, `anthropic:${apiKey}`, () => new Anthropic({ apiKey }));
   const messages = turns.map((t, i) => {
     const last = i === turns.length - 1;
     if (last && imageDataUrl && t.role === 'user') {
@@ -217,7 +231,7 @@ async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, max
 
 async function streamGemini({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, signal }) {
   const { GoogleGenAI } = require('@google/genai');
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = getCachedClient(GoogleGenAI, `gemini:${apiKey}`, () => new GoogleGenAI({ apiKey }));
   const contents = turns.map((t, i) => {
     const last = i === turns.length - 1;
     const parts = [{ text: t.text }];

@@ -5,7 +5,6 @@
 // with sub-200ms latency, interim results, and automatic reconnection.
 
 const { looksLikeHallucination } = require('./stt');
-const { CURRENT_GEMINI_DEFAULT } = require('./llm');
 
 // ============================================================================
 // OpenAI Realtime Transcription Session (WebSocket)
@@ -393,38 +392,6 @@ class DeepgramStreamingSTT {
 }
 
 // ============================================================================
-// Batch STT (enhanced version of the original — used as fallback)
-// Supports Whisper and Gemini with better error handling
-// ============================================================================
-
-async function transcribeBatchOpenAI(apiKey, wav, model) {
-  const OpenAI = require('openai');
-  const toFile = OpenAI.toFile || require('openai/uploads').toFile;
-  const client = new OpenAI({ apiKey });
-  const file = await toFile(wav, 'audio.wav', { type: 'audio/wav' });
-  const res = await client.audio.transcriptions.create({
-    file,
-    model: model || 'whisper-1',
-    response_format: 'text'
-    // No `language` → Whisper auto-detects per utterance.
-  });
-  return (typeof res === 'string' ? res : res.text || '').trim();
-}
-
-async function transcribeBatchGemini(apiKey, wav) {
-  const { GoogleGenAI } = require('@google/genai');
-  const ai = new GoogleGenAI({ apiKey });
-  const res = await ai.models.generateContent({
-    model: CURRENT_GEMINI_DEFAULT,
-    contents: [{ role: 'user', parts: [
-      { text: 'Transcribe this audio verbatim. Return only the spoken words with no commentary. If there is no clear speech, return an empty response.' },
-      { inlineData: { mimeType: 'audio/wav', data: wav.toString('base64') } }
-    ] }]
-  });
-  return ((res && res.text) || '').trim();
-}
-
-// ============================================================================
 // Unified Streaming STT Factory
 // Creates the best available streaming STT based on the user's API keys.
 // Priority: Deepgram (lowest latency) > OpenAI Realtime > Batch fallback
@@ -474,7 +441,5 @@ function createStreamingSTT(settings, channel, callbacks) {
 module.exports = {
   OpenAIRealtimeSTT,
   DeepgramStreamingSTT,
-  createStreamingSTT,
-  transcribeBatchOpenAI,
-  transcribeBatchGemini
+  createStreamingSTT
 };
