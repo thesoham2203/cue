@@ -49,6 +49,8 @@ const DEFAULTS = {
   questionsToAsk: '',    // Questions to ask the interviewer
   // Tab 5: Style — custom response rules
   aiRules: '',
+  // Meeting memory / transcript persistence is opt-in for privacy.
+  meetingMemoryEnabled: false,
   // Overlay opacity (1 = fully opaque). Clamped so the window never vanishes.
   opacity: 1,
   // Global keyboard shortcut overrides, keyed by action id (see src/shortcuts.js).

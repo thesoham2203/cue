@@ -348,6 +348,8 @@ function buildOpenAIMessages(system, turns, imageDataUrl) {
   return messages;
 }
 
+const REASONING_TOKEN_MODEL_RE = /^(?:o[1-9]|gpt-5)(?:-|$)/i;
+
 async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, lengthCut, signal, watchDone }) {
   const OpenAI = require('openai');
   const watcher = watchDone ? doneWatcher() : null;
@@ -357,8 +359,11 @@ async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUr
       new OpenAI(baseURL ? { apiKey, baseURL } : { apiKey })
     );
   const messages = buildOpenAIMessages(system, turns, imageDataUrl);
+  const tokenLimitParam = REASONING_TOKEN_MODEL_RE.test(model || '')
+    ? { max_completion_tokens: maxTokens }
+    : { max_tokens: maxTokens };
   const stream = await client.chat.completions.create(
-    { model, messages, stream: true, max_tokens: maxTokens },
+    { model, messages, stream: true, ...tokenLimitParam },
     signal ? { signal } : undefined
   );
   const answer = answerText(onToken);
@@ -414,7 +419,7 @@ async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxToke
   return settleAnswer(answer.finish(finish, { cutShort: !!(signal && signal.aborted) }), onToken, lengthCut);
 }
 
-async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, lengthCut, signal }) {
+async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, lengthCut, signal }) {
   const Anthropic = require('@anthropic-ai/sdk');
   const client = getCachedClient(Anthropic, `anthropic:${apiKey}`, () => new Anthropic({ apiKey }));
   const messages = turns.map((t, i) => {
@@ -437,14 +442,21 @@ async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, max
   let ended = false;
   for await (const ev of stream) {
     if (signal && signal.aborted) break;
-    if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') answer.add(ev.delta.text);
-    else if (ev.type === 'message_delta' && ev.delta && ev.delta.stop_reason) stop = ev.delta.stop_reason;
+    if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') {
+      if (typeof onActivity === 'function') { try { onActivity('text'); } catch { /* never break stream */ } }
+      answer.add(ev.delta.text);
+    } else if (
+      (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'thinking_delta') ||
+      (ev.type === 'content_block_start' && ev.content_block && ev.content_block.type === 'thinking')
+    ) {
+      if (typeof onActivity === 'function') { try { onActivity('thinking'); } catch { /* never break stream */ } }
+    } else if (ev.type === 'message_delta' && ev.delta && ev.delta.stop_reason) stop = ev.delta.stop_reason;
     else if (ev.type === 'message_stop') ended = true;
   }
   return settleAnswer(answer.finish(stop, { cutShort: !ended || !!(signal && signal.aborted) }), onToken, lengthCut);
 }
 
-async function streamGemini({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, lengthCut, signal }) {
+async function streamGemini({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, lengthCut, signal }) {
   const { GoogleGenAI } = require('@google/genai');
   const ai = getCachedClient(GoogleGenAI, `gemini:${apiKey}`, () => new GoogleGenAI({ apiKey }));
   const contents = turns.map((t, i) => {
@@ -465,16 +477,23 @@ async function streamGemini({ apiKey, model, system, turns, imageDataUrl, maxTok
   let stop = '';
   for await (const chunk of stream) {
     if (signal && signal.aborted) break;
-    const t = chunk && chunk.text;
-    if (t) answer.add(t);
     const candidate = chunk && Array.isArray(chunk.candidates) ? chunk.candidates[0] : null;
+    const parts = candidate && candidate.content && Array.isArray(candidate.content.parts) ? candidate.content.parts : [];
+    const hasThought = parts.some((p) => p && p.thought);
+    const t = chunk && chunk.text;
+    if (t) {
+      if (typeof onActivity === 'function') { try { onActivity('text'); } catch { /* never break stream */ } }
+      answer.add(t);
+    } else if (hasThought && typeof onActivity === 'function') {
+      try { onActivity('thinking'); } catch { /* never break stream */ }
+    }
     if (candidate && candidate.finishReason) stop = candidate.finishReason;
     else if (!stop && chunk && chunk.promptFeedback && chunk.promptFeedback.blockReason) stop = 'SAFETY';
   }
   return settleAnswer(answer.finish(stop, { cutShort: !!(signal && signal.aborted) }), onToken, lengthCut);
 }
 
-async function streamOllama({ apiKey, model, system, turns, imageDataUrl, onToken, signal }) {
+async function streamOllama({ apiKey, model, system, turns, imageDataUrl, onToken, onActivity, lengthCut, signal }) {
   const baseUrl = apiKey || 'http://localhost:11434';
   const url = `${baseUrl.replace(/\/$/, '')}/api/chat`;
 
@@ -511,36 +530,35 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, onToke
   }
 
   const decoder = new TextDecoder();
-  let full = '';
+  const answer = answerText(onToken);
+  let finish = '';
+  let ended = false;
   let buffer = '';
+  const handleLine = (line) => {
+    if (!line.trim()) return;
+    try {
+      const data = JSON.parse(line);
+      if (data.message && data.message.content) {
+        if (typeof onActivity === 'function') { try { onActivity('text'); } catch { /* never break stream */ } }
+        answer.add(data.message.content);
+      } else if (data.message && data.message.thinking && typeof onActivity === 'function') {
+        try { onActivity('thinking'); } catch { /* never break stream */ }
+      }
+      if (data.done_reason) finish = data.done_reason;
+      if (data.done) ended = true;
+    } catch (_e) {
+      // ignore malformed JSON lines
+    }
+  };
   for await (const chunk of response.body) {
     if (signal && signal.aborted) break;
     buffer += decoder.decode(chunk, { stream: true });
     const lines = buffer.split('\n');
     buffer = lines.pop();
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const data = JSON.parse(line);
-        if (data.message && data.message.content) {
-          full += data.message.content;
-          onToken(data.message.content);
-        }
-      } catch (_e) {
-        // ignore
-      }
-    }
+    for (const line of lines) handleLine(line);
   }
-  if (buffer.trim()) {
-    try {
-      const data = JSON.parse(buffer);
-      if (data.message && data.message.content) {
-        full += data.message.content;
-        onToken(data.message.content);
-      }
-    } catch (_e) { }
-  }
-  return full;
+  if (buffer.trim()) handleLine(buffer);
+  return settleAnswer(answer.finish(finish, { cutShort: !ended || !!(signal && signal.aborted) }), onToken, lengthCut);
 }
 
 function createLLM(settings) {

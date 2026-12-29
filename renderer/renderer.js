@@ -233,6 +233,44 @@
   const questionHistory = [];
   const MAX_QUESTION_HISTORY = 10;
 
+  // Sent message history for CLI-style Up/Down arrow recall
+  const sentMessageHistory = [];
+  const MAX_SENT_HISTORY = 50;
+  let sentHistoryIndex = -1; // -1 = not browsing history
+  let sentHistoryDraft = '';
+
+  function saveSentMessage(text) {
+    const trimmed = (text || '').trim();
+    if (!trimmed) return;
+    if (sentMessageHistory[sentMessageHistory.length - 1] !== trimmed) {
+      sentMessageHistory.push(trimmed);
+      while (sentMessageHistory.length > MAX_SENT_HISTORY) sentMessageHistory.shift();
+    }
+    sentHistoryIndex = -1;
+    sentHistoryDraft = '';
+  }
+
+  function isOnFirstLine(el) {
+    return el.value.lastIndexOf('\n', Math.max(0, el.selectionStart - 1)) === -1 || el.selectionStart === 0;
+  }
+
+  function isOnLastLine(el) {
+    return el.value.indexOf('\n', el.selectionEnd) === -1;
+  }
+
+  function applyRecalledMessage(value) {
+    input.value = value;
+    inputFromSTT = false;
+    lastSTTValue = '';
+    composer.classList.remove('stt-filling', 'stt-dimmed', 'stt-ready', 'stt-accumulating');
+    clearTimeout(softClearTimer);
+    clearTimeout(questionFinalizeTimer);
+    const end = value.length;
+    input.setSelectionRange(end, end);
+    syncPlaceholder();
+    updateSendButtonState();
+  }
+
   // ---- Update visual state based on question readiness ----
   // FIX #8: Batch class updates to avoid flicker
   function updateQuestionReadyState() {
@@ -486,6 +524,10 @@
 
     syncPlaceholder();
     updateSendButtonState(); // FIX #9: Update send button on input change
+    if (sentHistoryIndex !== -1) {
+      sentHistoryIndex = -1;
+      sentHistoryDraft = '';
+    }
   });
   input.addEventListener('focus', () => { composer.classList.add('focused'); placeholder.classList.add('hidden'); });
   input.addEventListener('blur', () => { composer.classList.remove('focused'); syncPlaceholder(); });
@@ -498,6 +540,7 @@
 
     // Save to history before clearing (in case user wants to redo)
     saveToQuestionHistory(text);
+    saveSentMessage(text);
 
     input.value = '';
     inputFromSTT = false;
@@ -527,6 +570,32 @@
       e.preventDefault();
       hardClearSTTFill(true); // FIX #10: Show undo hint
       return;
+    }
+    // Up arrow: recall previous sent messages (CLI-style)
+    if (e.key === 'ArrowUp' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (sentMessageHistory.length > 0 && (sentHistoryIndex !== -1 || isOnFirstLine(input))) {
+        e.preventDefault();
+        if (sentHistoryIndex === -1) sentHistoryDraft = input.value;
+        const nextIndex = Math.min(sentHistoryIndex + 1, sentMessageHistory.length - 1);
+        sentHistoryIndex = nextIndex;
+        applyRecalledMessage(sentMessageHistory[sentMessageHistory.length - 1 - nextIndex]);
+        return;
+      }
+    }
+    // Down arrow: step forward toward newer sent messages or restore the draft
+    if (e.key === 'ArrowDown' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (sentHistoryIndex !== -1 && isOnLastLine(input)) {
+        e.preventDefault();
+        sentHistoryIndex -= 1;
+        if (sentHistoryIndex === -1) {
+          const draft = sentHistoryDraft;
+          sentHistoryDraft = '';
+          applyRecalledMessage(draft);
+        } else {
+          applyRecalledMessage(sentMessageHistory[sentMessageHistory.length - 1 - sentHistoryIndex]);
+        }
+        return;
+      }
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); send(); }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); runMode('assist', ''); }
@@ -1704,7 +1773,7 @@
     if (micDeviceSel) micDeviceSel.value = newId;
 
     try {
-      settings = await cue.settingsSet(settings);
+      settings = await cue.settingsSet({ micDeviceId: settings.micDeviceId });
     } catch (err) {
       cue.log('Error saving mic setting from toolbar: ' + err.message);
     }
@@ -1915,7 +1984,9 @@
     } catch (error) {
       const message = error && error.message ? error.message : String(error);
       $('#s-status').textContent = message;
-      $('#base-url').focus();
+      if (settings.provider === 'custom' && /base url/i.test(message)) {
+        $('#base-url').focus();
+      }
       return false;
     }
   }

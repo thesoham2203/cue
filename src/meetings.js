@@ -2,14 +2,15 @@
 // Lightweight retrieval: returns only the last N summaries for memory injection,
 // never the full transcript of every meeting.
 
-const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
+const { createFileStore } = require('./settings-store-core');
 
 function loadMeetingsFile(file) {
   try {
-    const raw = fs.readFileSync(file, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    const store = createFileStore(file, path.basename(file));
+    const loaded = store.load();
+    return loaded && Array.isArray(loaded.data) ? loaded.data : [];
   } catch {
     return [];
   }
@@ -17,7 +18,8 @@ function loadMeetingsFile(file) {
 
 function saveMeetingsFile(file, meetings) {
   try {
-    fs.writeFileSync(file, JSON.stringify(meetings, null, 2));
+    const store = createFileStore(file, path.basename(file));
+    store.persist(meetings);
     return true;
   } catch {
     return false;
@@ -78,7 +80,7 @@ function createMeetingStore(opts = {}) {
         keyPoints: [],
         decisions: [],
         actionItems: [],
-        followUp: '',
+        followUp: [],
         context: ''
       };
       meetings.push(m);

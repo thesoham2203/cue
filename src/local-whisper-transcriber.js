@@ -42,6 +42,7 @@ class LocalWhisperTranscriber {
     // periodically transcribes it for partial results.
     this._interimState = new Map();
     this._interimBusy = false; // true while an interim inference is in flight
+    this._interimAbortController = null;
     this._finalInFlight = false; // true while a final utterance inference is in flight
   }
 
@@ -140,6 +141,13 @@ class LocalWhisperTranscriber {
     iState.timer = setInterval(() => this._fireInterim(channel), INTERIM_INTERVAL_MS);
   }
 
+  _abortInterim() {
+    if (this._interimAbortController) {
+      this._interimAbortController.abort();
+      this._interimAbortController = null;
+    }
+  }
+
   _stopInterim(channel) {
     const iState = this._interimState.get(channel);
     if (!iState) return;
@@ -147,6 +155,7 @@ class LocalWhisperTranscriber {
       clearInterval(iState.timer);
       iState.timer = null;
     }
+    this._abortInterim();
     iState.active = false;
     iState.chunks = [];
     iState.totalBytes = 0;
@@ -166,19 +175,21 @@ class LocalWhisperTranscriber {
 
     // Snapshot the accumulated audio
     const audioSnapshot = Buffer.concat(iState.chunks, iState.totalBytes);
+    const controller = new AbortController();
+    this._interimAbortController = controller;
 
     this._interimBusy = true;
     try {
-      const text = await this.session.transcribe(audioSnapshot);
-      if (this.discardPendingJobs || !this.acceptingAudio) return;
+      const text = await this.session.transcribe(audioSnapshot, { signal: controller.signal });
+      if (this.discardPendingJobs || !this.acceptingAudio || controller.signal.aborted) return;
       if (text && text.trim() && text.trim() !== iState.lastInterimText) {
         iState.lastInterimText = text.trim();
         this.onInterim(channel, text.trim());
       }
     } catch (_error) {
-      // Interim failures are non-fatal — the final transcription will still work
-      // Log but don't propagate
+      // Interim failures and intentional aborts are non-fatal
     } finally {
+      if (this._interimAbortController === controller) this._interimAbortController = null;
       this._interimBusy = false;
     }
   }
@@ -186,6 +197,8 @@ class LocalWhisperTranscriber {
   // ---- Final transcription queue -----------------------------------------
 
   _enqueue(channel, pcm, startTs) {
+    // Cancel any stale rolling-window interim inference so the final utterance runs ASAP.
+    this._abortInterim();
     this.pendingJobs += 1;
     this.onStatus({ status: 'transcribing', channel, pending: this.pendingJobs });
 

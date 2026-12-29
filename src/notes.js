@@ -38,8 +38,7 @@ function parseNotes(text) {
     const line = raw.trim();
     const matched = HEADERS.find(([, re]) => re.test(line));
     if (matched) { cur = matched[0]; continue; }
-    if (!cur) continue;
-    if (!line) { cur = null; continue; }
+    if (!cur || !line) continue;
     buckets[cur].push(line);
   }
   for (const [k, arr] of Object.entries(buckets)) {

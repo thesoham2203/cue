@@ -89,8 +89,17 @@ class OpenAIRealtimeSTT {
         }
       });
 
+      this.ws.on('unexpected-response', (_req, res) => {
+        const status = res && res.statusCode ? res.statusCode : null;
+        try { if (res && typeof res.resume === 'function') res.resume(); } catch (_e) { /* ignore */ }
+        this.connected = false;
+        this._sessionReady = false;
+        this.onError({ provider: 'openai-realtime', message: `Unexpected server response: ${status || 'unknown'}`, status });
+      });
+
       this.ws.on('error', (err) => {
-        this.onError({ provider: 'openai-realtime', message: err.message, status: null });
+        const status = err && (err.status || err.statusCode) ? (err.status || err.statusCode) : null;
+        this.onError({ provider: 'openai-realtime', message: err.message, status });
       });
 
     } catch (e) {
@@ -112,11 +121,13 @@ class OpenAIRealtimeSTT {
         }
         break;
 
-      case 'conversation.item.input_audio_transcription.completed':
-        if (event.transcript && event.transcript.trim()) {
-          this.onTranscript(event.transcript.trim());
+      case 'conversation.item.input_audio_transcription.completed': {
+        const text = (event.transcript || '').trim();
+        if (text && !looksLikeHallucination(text)) {
+          this.onTranscript(text);
         }
         break;
+      }
 
       case 'input_audio_buffer.speech_started':
         break;
@@ -300,8 +311,17 @@ class DeepgramStreamingSTT {
         if (code !== 1000 && !this._manualClose) this._attemptReconnect();
       });
 
+      this.ws.on('unexpected-response', (_req, res) => {
+        const status = res && res.statusCode ? res.statusCode : null;
+        try { if (res && typeof res.resume === 'function') res.resume(); } catch (_e) { /* ignore */ }
+        this.connected = false;
+        this._clearKeepAlive();
+        this.onError({ provider: 'deepgram', message: `Unexpected server response: ${status || 'unknown'}`, status });
+      });
+
       this.ws.on('error', (err) => {
-        this.onError({ provider: 'deepgram', message: err.message, status: null });
+        const status = err && (err.status || err.statusCode) ? (err.status || err.statusCode) : null;
+        this.onError({ provider: 'deepgram', message: err.message, status });
       });
 
     } catch (e) {

@@ -282,3 +282,30 @@ test('createLLM: leaves a user-chosen current Gemini model alone', () => {
   }));
   assert.equal(llm.model, 'gemini-3.5-flash');
 });
+
+test('streamOllama: rejects empty responses and marks incomplete streams', async (t) => {
+  const origFetch = global.fetch;
+  t.after(() => { global.fetch = origFetch; });
+
+  const llm = createLLM({ provider: 'ollama', models: { ollama: { fast: 'llama3.2' } } });
+
+  global.fetch = async () => ({
+    ok: true,
+    body: (async function* () {
+      yield Buffer.from(JSON.stringify({ message: { content: '' }, done: true, done_reason: 'stop' }) + '\n');
+    })()
+  });
+  await assert.rejects(() => llm.stream({ system: 's', turns: [{ role: 'user', text: 'hi' }], onToken: () => {} }), /empty answer/i);
+
+  const tokens = [];
+  global.fetch = async () => ({
+    ok: true,
+    body: (async function* () {
+      yield Buffer.from(JSON.stringify({ message: { content: 'Partial answer' }, done: false }) + '\n');
+    })()
+  });
+  const text = await llm.stream({ system: 's', turns: [{ role: 'user', text: 'hi' }], onToken: (tok) => tokens.push(tok) });
+  assert.match(text, /Partial answer/);
+  assert.match(text, /Incomplete/);
+  assert.ok(tokens.length >= 2);
+});

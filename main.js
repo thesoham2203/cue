@@ -4,6 +4,7 @@ const os = require('os');
 const store = require('./src/store');
 
 // -------- global exception handlers (must be registered before anything else) --------
+let recordEvent = () => {};
 process.on('uncaughtException', (err) => {
   console.error('[cue] uncaughtException:', err && err.message ? err.message : String(err));
   recordEvent({ level: 'fatal', event: 'uncaught_exception', msg: err && err.message ? err.message : String(err), stack: err && err.stack || null });
@@ -31,7 +32,8 @@ const { buildInterviewContext, detectCategory } = require('./src/interview-conte
 const { TranscriptStore } = require('./src/transcript-store');
 const { createMeetingStore } = require('./src/meetings');
 const { createMeetingMemory } = require('./src/meeting-memory');
-const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
+const { startAppLink, stopAppLink, recordEvent: appLinkRecordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
+recordEvent = appLinkRecordEvent;
 
 const { WhisperModelManager } = require('./src/whisper-model-manager');
 const { requireWhisperModel } = require('./src/whisper-model-catalog');
@@ -58,8 +60,10 @@ function getWindowsBuild() {
 const WIN_BUILD = getWindowsBuild();
 const WIN_SUPPORTS_CONTENT_PROTECTION = !isWindows || WIN_BUILD >= 19041;
 // WDA_EXCLUDEFROMCAPTURE renders the window completely invisible to the user
-// over RDP, Windows 365, and VM consoles; only enable on local Console sessions.
-const WIN_IS_LOCAL_CONSOLE_SESSION = !isWindows || process.env.SESSIONNAME === 'Console';
+// over RDP, Windows 365, and VM consoles; skip only on known remote sessions
+// so unset SESSIONNAME (e.g. certain launchers) still keeps protection on.
+const REMOTE_SESSION_RE = /^(RDP|ICA)-/i;
+const WIN_IS_LOCAL_CONSOLE_SESSION = !isWindows || !REMOTE_SESSION_RE.test(process.env.SESSIONNAME || '');
 
 // -------- sttDisabled recovery --------
 // sttDisabled is permanently set after a 403/429/401 so the API is not hammered.
@@ -115,9 +119,13 @@ const vad = {
   })
 };
 
+function isMeetingMemoryEnabled() {
+  return !!store.getSettings().meetingMemoryEnabled;
+}
+
 function pushTranscript(turn) {
   transcriptStore.push(turn);
-  if (meetingMemory) meetingMemory.onTurn(turn);
+  if (meetingMemory && isMeetingMemoryEnabled()) meetingMemory.onTurn(turn);
 }
 
 function send(channel, data) { if (win && !win.isDestroyed()) win.webContents.send(channel, data); }
@@ -228,7 +236,8 @@ async function getWhisperOverview() {
       gpu: !!runtime.gpu,
       gpuName: runtime.gpuName || null,
       vramMb: runtime.vramMb || null,
-      cudaVersion: runtime.cudaVersion || null
+      cudaVersion: runtime.cudaVersion || null,
+      cudaHint: runtime.cudaHint || null
     },
     models
   };
@@ -413,11 +422,11 @@ function initStreamingSTT() {
       },
       onError: (err) => {
         console.log('[streaming-stt] error', err.provider, err.message);
-        if (fallbackTriggered) return;
+        if (fallbackTriggered || !state.capturing) return;
         fallbackTriggered = true;
         const batchFallbackAvailable = createSTT(settings).available;
         stopStreamingSTT(); // close WebSockets and clear keep-alive intervals
-        if (batchFallbackAvailable) {
+        if (batchFallbackAvailable && state.capturing) {
           send('status', { message: `Streaming transcription (${err.provider}) error: ${err.message}. Falling back to batch mode.` });
           startCloudBatch(settings).catch((e) => console.log('[cloud-batch] start error', e && e.message));
         } else if (!isSttDisabled()) {
@@ -578,7 +587,7 @@ async function setCapturing(active) {
       console.log('[cloud-batch] stop error', error && error.message);
     }
   }
-  if (meetingMemory) meetingMemory.refreshNotes().catch(() => {});
+  if (meetingMemory && isMeetingMemoryEnabled()) meetingMemory.refreshNotes().catch(() => {});
   return false;
 }
 
@@ -627,7 +636,7 @@ async function runFeature(mode, userText) {
 
     const settingsForPrompt = store.getSettings();
     let contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript, transcriptStore.summary);
-    const memoryBlock = mode !== 'leetcode' && meetingMemory ? meetingMemory.memoryBlock() : null;
+    const memoryBlock = mode !== 'leetcode' && meetingMemory && isMeetingMemoryEnabled() ? meetingMemory.memoryBlock() : null;
     if (memoryBlock) contextBlock = contextBlock ? contextBlock + '\n\n' + memoryBlock : memoryBlock;
     const system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
     const built = def.build({ transcript, userText: userText || '' });
@@ -874,11 +883,13 @@ function launchApp() {
     llmFactory: () => createLLM(store.getSettings()),
     log: (m) => console.log('[meetings]', m)
   });
-  restoredTurns = meetingMemory.resumeOpen();
-  restoredTurns.forEach((t) => transcriptStore.push(t));
-  meetingMemory.catchUp().then((n) => {
-    if (n) console.log(`[meetings] wrote notes for ${n} earlier meeting(s)`);
-  }).catch(() => {});
+  if (isMeetingMemoryEnabled()) {
+    restoredTurns = meetingMemory.resumeOpen();
+    restoredTurns.forEach((t) => transcriptStore.push(t));
+    meetingMemory.catchUp().then((n) => {
+      if (n) console.log(`[meetings] wrote notes for ${n} earlier meeting(s)`);
+    }).catch(() => {});
+  }
   runOwnKeyCheck(store.getSettings());
 
   const allowMedia = (permission) => permission === 'media' || permission === 'microphone' || permission === 'audioCapture' || permission === 'display-capture' || permission === 'screen';
@@ -954,7 +965,7 @@ app.on('will-quit', () => {
   }
   if (localWhisperTranscriber) localWhisperTranscriber.forceStop().catch(() => {});
   if (cloudBatchTranscriber) cloudBatchTranscriber.forceStop().catch(() => {});
-  if (meetingMemory) {
+  if (meetingMemory && isMeetingMemoryEnabled()) {
     meetingMemory.end().catch(() => {});
     meetingMemory.flush();
   }

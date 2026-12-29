@@ -123,12 +123,21 @@ class WhisperServerSession {
     }
   }
 
-  async transcribe(pcm) {
+  async transcribe(pcm, { signal: externalSignal } = {}) {
     if (!this.child || !this.endpoint) throw new Error('Local Whisper is not running.');
     const wav = pcmToWav(Buffer.from(pcm), 16000, 1);
     const multipart = buildMultipartBody(wav);
     const abortController = new AbortController();
-    const timeout = setTimeout(() => abortController.abort(), INFERENCE_TIMEOUT_MS);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      abortController.abort();
+    }, INFERENCE_TIMEOUT_MS);
+    const onExternalAbort = () => abortController.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) abortController.abort();
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     this.inferenceControllers.add(abortController);
 
     try {
@@ -148,10 +157,16 @@ class WhisperServerSession {
       const parsed = JSON.parse(responseText);
       return String(parsed.text || '').trim();
     } catch (error) {
-      if (abortController.signal.aborted) throw new Error('Local Whisper inference timed out.');
+      if (abortController.signal.aborted) {
+        if (timedOut) throw new Error('Local Whisper inference timed out.');
+        const abortedError = new Error('Local Whisper inference was aborted.');
+        abortedError.code = 'INFERENCE_ABORTED';
+        throw abortedError;
+      }
       throw error;
     } finally {
       clearTimeout(timeout);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
       this.inferenceControllers.delete(abortController);
     }
   }
