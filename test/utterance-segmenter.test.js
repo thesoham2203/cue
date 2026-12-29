@@ -63,3 +63,24 @@ test('splits long speech into bounded segments with overlap', () => {
   assert.equal(utterances[1].length, FRAME_BYTES * 10);
   assert.ok(utterances.every((pcm) => pcm.length <= FRAME_BYTES * 10));
 });
+
+test('advances speech-onset timestamp across long-speech splits and clears it on reset', () => {
+  const timestamps = [];
+  const segmenter = new UtteranceSegmenter({
+    channel: 'you',
+    preRollMs: 60,
+    minUtteranceMs: 30,
+    maxUtteranceMs: 300,
+    overlapMs: 60,
+    onUtterance: (_channel, _pcm, startTs) => timestamps.push(startTs)
+  });
+
+  pushFrames(segmenter, 1000, 24);
+  segmenter.stop();
+  assert.ok(timestamps.length >= 2);
+  assert.equal(typeof timestamps[0], 'number');
+  assert.equal(timestamps[1] - timestamps[0], 240);
+
+  segmenter.reset();
+  assert.equal(segmenter._utteranceStartTs, null);
+});

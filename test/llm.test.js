@@ -26,7 +26,7 @@ Module._load = function loadWithOpenAIStub(request, parent, isMain) {
   return originalModuleLoad.call(this, request, parent, isMain);
 };
 
-const { createLLM, formatProviderErrorMessage, isQuotaError, CURRENT_GEMINI_DEFAULT } = require('../src/llm');
+const { createLLM, formatProviderErrorMessage, isQuotaError, isRateLimitError, CURRENT_GEMINI_DEFAULT } = require('../src/llm');
 
 test.after(() => {
   Module._load = originalModuleLoad;
@@ -231,8 +231,9 @@ test('formatProviderErrorMessage: an unrecognized error passes its raw message t
   assert.equal(formatProviderErrorMessage(error, 'anthropic'), 'socket hang up');
 });
 
-test('isQuotaError: agrees with formatProviderErrorMessage on what counts as quota', () => {
-  assert.equal(isQuotaError(geminiApiError({ status: 429, body: {} })), true);
+test('isQuotaError and isRateLimitError: separate quota exhaustion from bare 429 rate limits', () => {
+  assert.equal(isRateLimitError(geminiApiError({ status: 429, body: {} })), true);
+  assert.equal(isQuotaError(geminiApiError({ status: 429, body: { error: { status: 'RESOURCE_EXHAUSTED' } } })), true);
   assert.equal(isQuotaError(geminiApiError({ status: 404, body: {} })), false);
   assert.equal(isQuotaError(new Error('insufficient_quota')), true);
 });
@@ -280,4 +281,31 @@ test('createLLM: leaves a user-chosen current Gemini model alone', () => {
     models: { gemini: { fast: 'gemini-3.5-flash', smart: 'gemini-3.5-flash' } }
   }));
   assert.equal(llm.model, 'gemini-3.5-flash');
+});
+
+test('streamOllama: rejects empty responses and marks incomplete streams', async (t) => {
+  const origFetch = global.fetch;
+  t.after(() => { global.fetch = origFetch; });
+
+  const llm = createLLM({ provider: 'ollama', models: { ollama: { fast: 'llama3.2' } } });
+
+  global.fetch = async () => ({
+    ok: true,
+    body: (async function* () {
+      yield Buffer.from(JSON.stringify({ message: { content: '' }, done: true, done_reason: 'stop' }) + '\n');
+    })()
+  });
+  await assert.rejects(() => llm.stream({ system: 's', turns: [{ role: 'user', text: 'hi' }], onToken: () => {} }), /empty answer/i);
+
+  const tokens = [];
+  global.fetch = async () => ({
+    ok: true,
+    body: (async function* () {
+      yield Buffer.from(JSON.stringify({ message: { content: 'Partial answer' }, done: false }) + '\n');
+    })()
+  });
+  const text = await llm.stream({ system: 's', turns: [{ role: 'user', text: 'hi' }], onToken: (tok) => tokens.push(tok) });
+  assert.match(text, /Partial answer/);
+  assert.match(text, /Incomplete/);
+  assert.ok(tokens.length >= 2);
 });

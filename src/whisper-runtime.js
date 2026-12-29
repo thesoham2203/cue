@@ -20,8 +20,18 @@ function locateWhisperRuntime({
   const cudaResult = _locateCudaRuntime({ isPackaged, resourcesPath, appPath, platform, architecture, environment });
   if (cudaResult && cudaResult.available) return cudaResult;
 
-  // Fall back to CPU runtime
-  return _locateCpuRuntime({ isPackaged, resourcesPath, appPath, platform, architecture, environment });
+  // Fall back to CPU runtime, preserving any CUDA install hint so the UI can surface it.
+  const cpuResult = _locateCpuRuntime({ isPackaged, resourcesPath, appPath, platform, architecture, environment });
+  if (cudaResult && cudaResult.gpu && cudaResult.message) {
+    return {
+      ...cpuResult,
+      cudaHint: cudaResult.message,
+      gpuName: cudaResult.gpuName || cpuResult.gpuName || null,
+      vramMb: cudaResult.vramMb || cpuResult.vramMb || null,
+      cudaVersion: cudaResult.cudaVersion || cpuResult.cudaVersion || null
+    };
+  }
+  return cpuResult;
 }
 
 function _locateCudaRuntime({ isPackaged, resourcesPath, appPath, platform, architecture, environment }) {

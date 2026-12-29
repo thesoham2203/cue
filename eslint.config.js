@@ -46,7 +46,7 @@ module.exports = [
   // Main process, shared library code, scripts, tests: Node / CommonJS.
   {
     files: ['**/*.js', '**/*.cjs'],
-    ignores: ['renderer/renderer.js', 'renderer/icons.js', 'renderer/audio-worklet-processor.js'],
+    ignores: ['renderer/*.js'],
     languageOptions: {
       ecmaVersion: 2023,
       sourceType: 'commonjs',
@@ -56,11 +56,12 @@ module.exports = [
   },
   // Renderer: browser context. `cue` is injected by the preload contextBridge.
   {
-    files: ['renderer/renderer.js', 'renderer/icons.js'],
+    files: ['renderer/*.js'],
+    ignores: ['renderer/audio-worklet-processor.js'],
     languageOptions: {
       ecmaVersion: 2023,
       sourceType: 'script',
-      globals: { ...globals.browser, cue: 'readonly' }
+      globals: { ...globals.browser, cue: 'readonly', module: 'readonly' }
     },
     rules: CORRECTNESS_RULES
   },

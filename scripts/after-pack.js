@@ -1,5 +1,8 @@
 const path = require('path');
-const { Arch } = require('builder-util');
+// Inlined rather than imported from `builder-util` (a transitive dependency of
+// electron-builder that may not be hoisted in every install).
+const Arch = { 0: 'ia32', 1: 'x64', 2: 'armv7l', 3: 'arm64', 4: 'universal',
+  ia32: 0, x64: 1, armv7l: 2, arm64: 3, universal: 4 };
 const { prepareWhisperRuntime } = require('./prepare-whisper-runtime');
 
 /** Add the matching native runtime after Electron has assembled each target.

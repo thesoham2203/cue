@@ -77,6 +77,7 @@ class UtteranceSegmenter {
     this.utteranceBytes = 0;
     this.ringBuffer.clear();
     this.vad.reset();
+    this._utteranceStartTs = null;
   }
 
   _beginUtterance() {
@@ -105,6 +106,9 @@ class UtteranceSegmenter {
       const combined = Buffer.concat(this.utteranceChunks, this.utteranceBytes);
       this._emit(combined.subarray(0, this.maximumBytes));
       const nextStart = Math.max(0, this.maximumBytes - this.overlapBytes);
+      if (typeof this._utteranceStartTs === 'number') {
+        this._utteranceStartTs += Math.round(nextStart / (this.sampleRate * PCM_BYTES_PER_SAMPLE) * 1000);
+      }
       const remainder = Buffer.from(combined.subarray(nextStart));
       this.utteranceChunks = remainder.length ? [remainder] : [];
       this.utteranceBytes = remainder.length;

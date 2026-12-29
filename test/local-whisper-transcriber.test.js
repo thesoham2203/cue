@@ -91,3 +91,54 @@ test('bounds shutdown drain time before aborting an in-flight inference', async 
   assert.deepEqual(reportedErrors, []);
   assert.deepEqual(stopOptions, [{ force: true }]);
 });
+
+test('aborts an in-flight interim inference when a final utterance is enqueued', async () => {
+  let interimSignal = null;
+  let interimAborted = false;
+  const transcripts = [];
+  const fakeSession = {
+    async start() {},
+    async transcribe(pcm, options = {}) {
+      if (options.signal) {
+        interimSignal = options.signal;
+        return new Promise((_resolve, reject) => {
+          options.signal.addEventListener('abort', () => {
+            interimAborted = true;
+            const err = new Error('aborted');
+            err.code = 'INFERENCE_ABORTED';
+            reject(err);
+          }, { once: true });
+        });
+      }
+      return pcm.toString();
+    },
+    abortInferences() {},
+    async stop() {}
+  };
+
+  let onUtteranceCb = null;
+  const transcriber = new LocalWhisperTranscriber({
+    sessionOptions: {},
+    sessionFactory: () => fakeSession,
+    segmenterFactory: (options) => {
+      onUtteranceCb = options.onUtterance;
+      return { push() {}, stop() {} };
+    },
+    onTranscript: (channel, text) => transcripts.push({ channel, text })
+  });
+
+  await transcriber.start();
+  transcriber._startInterim('you');
+  transcriber.push('you', Buffer.alloc(16000));
+  const interimPromise = transcriber._fireInterim('you');
+  assert.ok(interimSignal);
+  assert.equal(interimSignal.aborted, false);
+
+  onUtteranceCb('you', Buffer.from('final answer'), 1234);
+  await interimPromise;
+  await transcriber.queueTail;
+  await transcriber.stop();
+
+  assert.equal(interimAborted, true);
+  assert.deepEqual(transcripts, [{ channel: 'you', text: 'final answer' }]);
+});

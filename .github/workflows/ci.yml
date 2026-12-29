@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [18, 20, 22]
+        node-version: [22]
 
     steps:
       - name: Check out Git repository
@@ -39,6 +39,9 @@ jobs:
           for file in main.js preload.js electron-builder.cjs renderer/*.js src/*.js scripts/*.js test/*.js; do
             node --check "$file"
           done
+
+      - name: Run linter
+        run: npm run lint
 
       - name: Run tests
         run: npm test

@@ -1,6 +1,8 @@
 /* cue — glassmorphism overlay. Tokens reconstructed from the Cluely screenshot. */
 
 :root {
+  --main-w: 700px;                       /* matches MAIN_W in main.js */
+  --side-w: 300px;                       /* matches SIDE_W in main.js */
   --accent: #3C83F5;
   --accent-hi: #4A8DF7;
   --live: #22C55E;
@@ -45,19 +47,27 @@ html, body {
 #app {
   position: relative;
   z-index: 2;
+  width: var(--main-w);
+  margin-left: var(--side-w);
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   padding-top: 14px;
   pointer-events: none;                  /* only the actual UI blocks; gaps pass through */
+  opacity: var(--cue-opacity, 1);
 }
+#settings-scrim, #onboard-scrim, #consent-scrim {
+  opacity: var(--cue-opacity, 1);
+}
+#app.opacity-open { padding-top: 82px; }
 #toolbar, #panel-wrap, #settings-scrim, #onboard-scrim, #consent-scrim { pointer-events: auto; }
-#toolbar { -webkit-app-region: drag; }   /* drag the top pill to move the window */
-#panel-wrap, #panel, #messages, #action-row, #composer, #input, textarea, button, .act, .smart-pill, .more-btn, #send-btn, .s-close, .s-seg button, .ob-buttons button, .ob-ghost, .ob-primary { -webkit-app-region: no-drag; }
+#toolbar { flex-shrink: 0; }
 
 /* ============================ Toolbar pill ============================ */
 #toolbar {
+  position: relative;
+  z-index: 50;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -68,8 +78,9 @@ html, body {
   box-shadow: 0 8px 24px rgba(0,0,0,0.40), inset 0 1px 0 rgba(255,255,255,0.08);
   backdrop-filter: blur(24px) saturate(160%);
   -webkit-backdrop-filter: blur(24px) saturate(160%);
+  cursor: grab;
 }
-.drag-handle { -webkit-app-region: drag; }
+#toolbar.dragging, #toolbar.dragging * { cursor: grabbing; }
 .drag-pill {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 4px 8px; border-radius: var(--r-pill);
@@ -77,7 +88,6 @@ html, body {
   color: rgba(255,255,255,0.8);
   font-size: 12px; font-weight: 600; letter-spacing: 0.01em;
   cursor: grab;
-  -webkit-app-region: drag;
 }
 .drag-pill:hover { background: rgba(255,255,255,0.10); }
 .drag-dots {
@@ -91,15 +101,40 @@ html, body {
 .drag-label { color: rgba(255,255,255,0.9); }
 .tb-divider { width: 1px; height: 20px; background: rgba(255,255,255,0.10); margin: 0 2px; }
 #toolbar button { border: none; background: transparent; color: #fff; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background 140ms ease, transform 140ms ease; }
-.tb-logo { width: 28px; height: 28px; border-radius: 50%; background: rgba(255,255,255,0.06) !important; }
-.tb-logo:hover { background: rgba(255,255,255,0.12) !important; }
+.tb-logo, .tb-settings { width: 28px; height: 28px; border-radius: 50%; background: rgba(255,255,255,0.06) !important; }
+.tb-logo:hover, .tb-settings:hover { background: rgba(255,255,255,0.12) !important; }
 .tb-hide { gap: 6px; padding: 5px 12px 5px 10px; border-radius: var(--r-pill); font-size: 13px; font-weight: 500; }
 .tb-hide:hover { background: rgba(255,255,255,0.08); }
 .tb-hide .chev { width: 14px; height: 14px; display: inline-flex; color: rgba(255,255,255,0.9); }
 .tb-hide.collapsed .chev { transform: rotate(180deg); }
-.tb-stop { width: 28px; height: 28px; border-radius: var(--r-8); color: #fff; }
+.tb-opacity-wrap { position: relative; display: inline-flex; }
+.tb-opacity { width: 28px; height: 28px; padding: 0; border-radius: var(--r-pill); }
+.tb-opacity .ic { width: 14px; height: 14px; display: inline-flex; }
+.tb-opacity:hover { background: rgba(255,255,255,0.08); }
+.tb-opacity.on { background: rgba(255,255,255,0.10); }
+.opacity-popover {
+  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 60;
+  display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  padding: 8px 12px; min-width: 180px;
+  background: rgba(28,30,38,0.94);
+  border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.40);
+}
+.opacity-popover.hidden { display: none; }
+.opacity-label { font-size: 12px; font-weight: 600; color: rgba(255,255,255,0.88); }
+.opacity-row { display: flex; align-items: center; gap: 10px; }
+.opacity-popover input[type="range"], .s-opacity-row input[type="range"] {
+  flex: 1; min-width: 120px; accent-color: #7FB0F9; cursor: pointer;
+}
+.opacity-popover span, .s-opacity-row span {
+  min-width: 36px; color: rgba(255,255,255,0.75); font-size: 12px; font-weight: 600; text-align: right;
+}
+.s-opacity-row { display: flex; align-items: center; gap: 12px; }
+.tb-stop { gap: 6px; height: 28px; padding: 0 12px 0 10px; border-radius: var(--r-pill); font-size: 13px; font-weight: 500; color: #fff; }
+.tb-stop .ic { width: 14px; height: 14px; display: inline-flex; }
 .tb-stop:hover { background: rgba(255,255,255,0.08); }
-.tb-stop.active { color: #ff6b6b; }
+#toolbar .tb-stop.active { color: #ff6b6b; }
 .tb-mic-select-container {
   position: relative;
   width: 28px;
@@ -185,6 +220,7 @@ html, body {
 
 /* ============================ Panel ============================ */
 #panel-wrap { position: relative; margin-top: 12px; width: min(624px, 94vw); }
+#panel-wrap.collapsed { display: none; }
 /* Keyboard-accessible focus. The old blanket `button:focus { outline:none }`
    made it impossible to see which control was focused when tabbing — a real
    accessibility regression. Suppress the ring for pointer users, show a clear
@@ -208,11 +244,10 @@ html, body {
   border-radius: var(--r-panel);
   box-shadow: 0 16px 48px rgba(0,0,0,0.45), 0 2px 8px rgba(0,0,0,0.30), inset 0 1px 0 rgba(255,255,255,0.10);
 }
-#panel { padding: 20px 22px; animation: overlayIn 260ms cubic-bezier(0.22,1,0.36,1); }
+#panel { position: relative; z-index: 1; padding: 32px 22px 20px; animation: overlayIn 260ms cubic-bezier(0.22,1,0.36,1); }
 #panel.collapsed { display: none; }
 
 /* ============================ Messages ============================ */
-#messages { display: flex; flex-direction: column; overflow-y: auto; max-height: 65vh; }
 #messages { display: flex; flex-direction: column; overflow-y: auto; max-height: clamp(180px, 55vh, 480px); }
 .user-bubble {
   align-self: flex-end;
@@ -227,13 +262,12 @@ html, body {
 }
 .ai-text {
   color: var(--tx-1);
-  font-size: 20px; font-weight: 400; line-height: 1.5; letter-spacing: -0.01em;
   font-size: clamp(15px, 2.5vw, 20px); font-weight: 400; line-height: 1.5; letter-spacing: -0.01em;
   text-align: left; margin: 14px 0 2px;
   -webkit-user-select: text; user-select: text;
 }
-.ai-text.small { font-size: 16px; line-height: 1.55; }
 .ai-text.small { font-size: clamp(13px, 2vw, 16px); line-height: 1.55; }
+.ai-thinking { color: var(--tx-mut); font-style: italic; margin-right: 4px; }
 .ai-text .w { display: inline; opacity: 0; animation: fadeUp 180ms ease forwards; }
 .ai-text ul { margin: 8px 0; padding-left: 20px; }
 .ai-text li { margin: 4px 0; }
@@ -279,8 +313,6 @@ html, body {
 
 /* ============================ Action row ============================ */
 #action-row {
-  display: flex; align-items: center; flex-wrap: nowrap; gap: 4px;
-  margin-top: 6px; white-space: nowrap;
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
   margin-top: 6px;
 }
@@ -667,38 +699,44 @@ html, body {
   min-width: 0; /* allow shrink */
 }
 
-/* Transcript history sidebar — floats OUTSIDE the main panel */
+/* Transcript history sidebar — attached to the panel's right edge (left edge with .left). */
 .transcript-sidebar {
-  position: fixed;
-  top: 80px; /* below toolbar */
-  /* FIX #6: Use right edge positioning instead of calc that assumes fixed width */
-  right: 20px;
-  width: 220px;
-  max-height: 480px;
-  min-height: 200px;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(100% + 12px);
+  width: 300px;
+  min-height: 220px;
   display: flex;
   flex-direction: column;
   
-  /* Glass styling to match main panel */
   background: rgba(20,22,28,0.85);
   -webkit-backdrop-filter: blur(40px) saturate(180%);
   backdrop-filter: blur(40px) saturate(180%);
   border: 1px solid var(--bd-hair);
-  border-radius: var(--r-16);
+  border-radius: var(--r-panel);
   box-shadow: 0 12px 40px rgba(0,0,0,0.4), 0 2px 8px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.08);
-  padding: 14px;
+  padding: 16px;
   
-  z-index: 10;
+  z-index: 0;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateX(-24px);
+  transition: transform 160ms cubic-bezier(0.4,0,1,1), opacity 140ms ease, visibility 0s linear 160ms;
+}
+.transcript-sidebar.left {
+  left: auto;
+  right: calc(100% + 12px);
+  transform: translateX(24px);
+}
+.transcript-sidebar.ts-instant { transition: none; }
+.transcript-sidebar.open {
+  opacity: 1;
+  visibility: visible;
   pointer-events: auto;
-  animation: slideInRight 200ms cubic-bezier(0.22,1,0.36,1);
-}
-.transcript-sidebar.hidden { 
-  display: none; 
-}
-
-@keyframes slideInRight {
-  from { opacity: 0; transform: translateX(12px); }
-  to { opacity: 1; transform: none; }
+  transform: none;
+  transition: transform 220ms cubic-bezier(0.22,1,0.36,1), opacity 180ms ease, visibility 0s;
 }
 
 .ts-header {
@@ -798,20 +836,6 @@ html, body {
   color: #fca5a5;
 }
 
-/* Sidebar no longer widens panel — it floats outside */
-/* The history sidebar is position:fixed at right:20px and 220px wide. In a 700px
-   window the default 624px panel would sit underneath it, so narrow the panel and
-   shift it left while the sidebar is open. */
-/* When sidebar is open, shrink and shift panel left so it doesn't sit under sidebar.
-   --sidebar-shift is overridden at narrower breakpoints below. */
-#panel-wrap.sidebar-open {
-  width: min(420px, 60vw);
-  transform: translateX(-120px);
-  --sidebar-shift: 120px;
-  width: min(420px, calc(100vw - 260px));
-  transform: translateX(calc(-1 * var(--sidebar-shift)));
-}
-
 /* ============================ Transcript viewer ============================ */
 .transcript-wrap {
   max-height: 150px; overflow-y: auto; margin: 6px 0 4px;
@@ -826,7 +850,7 @@ html, body {
 .transcript-placeholder { color: var(--tx-mut); font-size: 12px; font-style: italic; padding: 4px 0; }
 /* Toast */
 #toast {
-  display: none; position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+  display: none; position: absolute; bottom: -10px; left: 50%; transform: translateX(-50%);
   background: rgba(34,197,94,0.18); border: 1px solid rgba(34,197,94,0.35);
   color: #a7f3c8; font-size: 12.5px; padding: 7px 16px; border-radius: var(--r-pill);
   z-index: 50; white-space: nowrap; pointer-events: none;
@@ -872,6 +896,7 @@ html, body {
 #stt-status {
   position: absolute; top: 14px; left: 14px; z-index: 4;
   font-size: 9px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+  line-height: 12px;
   white-space: nowrap; pointer-events: none;
 }
 .stt-disconnected { color: rgba(255,255,255,0.25); }
@@ -971,6 +996,7 @@ html, body {
    rule near the top and in the click-through selector in renderer.js, or the
    window stays transparent to the mouse and the buttons cannot be clicked. */
 #consent-scrim { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(0,0,0,0.5); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+#settings-scrim, #onboard-scrim, #consent-scrim { left: var(--side-w); right: auto; width: var(--main-w); }
 #consent-scrim.hidden { display: none; }
 #consent { width: min(430px, 92vw); padding: 24px 26px 16px; text-align: center; -webkit-app-region: no-drag; animation: overlayIn 240ms cubic-bezier(0.22,1,0.36,1); }
 .cs-title { font-size: 15px; font-weight: 620; color: var(--tx-1); line-height: 1.35; }

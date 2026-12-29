@@ -5,7 +5,7 @@ const path = require('path');
 
 async function parseDocumentFile(filePath) {
   const ext = path.extname(filePath).toLowerCase();
-  const buf = fs.readFileSync(filePath);
+  const buf = await fs.promises.readFile(filePath);
   if (ext === '.pdf') {
     const pdfParse = require('pdf-parse');
     const res = await pdfParse(buf);

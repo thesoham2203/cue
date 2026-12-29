@@ -113,3 +113,36 @@ test('cancels model loading and force-terminates the sidecar', async (context) =
   await rejectedStartup;
   assert.deepEqual(child.killSignals, ['SIGKILL']);
 });
+
+test('distinguishes external abort from inference timeout', async (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-whisper-abort-'));
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const executablePath = path.join(root, process.platform === 'win32' ? 'whisper-server.exe' : 'whisper-server');
+  const modelPath = path.join(root, 'ggml-fixture.bin');
+  fs.writeFileSync(executablePath, 'runtime');
+  fs.writeFileSync(modelPath, 'model');
+  fs.chmodSync(executablePath, 0o755);
+
+  const child = new FakeChild();
+  const session = new WhisperServerSession({
+    executablePath,
+    runtimeDirectory: root,
+    modelPath,
+    spawnImpl: () => child,
+    findPort: async () => 43125,
+    wait: async () => {},
+    fetchImpl: async (_url, options = {}) => {
+      if (!options.method) return { ok: true, status: 200 };
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('fetch aborted')), { once: true });
+      });
+    }
+  });
+
+  await session.start();
+  const controller = new AbortController();
+  const promise = session.transcribe(Buffer.alloc(3200), { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(promise, (error) => error.code === 'INFERENCE_ABORTED' && !/timed out/i.test(error.message));
+  await session.stop();
+});
